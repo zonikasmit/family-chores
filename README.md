@@ -56,6 +56,24 @@ Open Family Link on the parent phone, choose the child, Controls, App limits. Lo
 
 If it does not appear as its own app (only "Chrome" shows), tell me and we'll switch to a small native app, which uses the same Firebase backend.
 
+## Locking down the kids' phones (no free browsing)
+
+The kids only need this one website, so Chrome can be limited to it instead of being blocked:
+
+1. In Family Link on the parent phone, pick the child, then Controls, Content restrictions, Google Chrome.
+2. Choose **Only allow approved sites**.
+3. Manage sites, Approved, and add your Hosting URL (for example `https://your-project.web.app`).
+4. Chrome on that phone now opens only that site. Searching and other sites are blocked.
+
+Also check:
+- The child must be signed into Chrome with their supervised Google account, or the restriction does not apply. (Supervised accounts also cannot use Incognito.)
+- Block other browsers (Firefox, Edge, Samsung Internet, Brave, and so on) under Controls, App limits, and turn on **Approve apps** in Google Play so they cannot install one.
+- Set Chrome (or the installed "Family Chores" app) to **Always allow** in App limits, otherwise the daily screen-time limit also locks the chores app.
+- After setting it up, open the app on a kid's phone and confirm chores and messages still load. The app fetches Firebase scripts and data in the background, which the approved-sites list should not block, but test it once.
+- Prefer not to block Chrome itself: an installed web app runs on Chrome, so blocking Chrome may stop it opening.
+
+If this does not work well, the fallback is a small native Android app that opens only the chores page (see step 8).
+
 ## Changing things later
 
 - Edit files in `public/`, then run `firebase deploy` again. Phones pick up changes the next time the app opens.
