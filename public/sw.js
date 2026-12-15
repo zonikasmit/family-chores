@@ -1,6 +1,6 @@
 // Minimal service worker: lets the app install to the home screen and open
 // even if the connection drops briefly. Network first, so updates always win.
-const CACHE = "family-chores-v2";
+const CACHE = "family-chores-v3";
 const FILES = ["./", "./index.html", "./app.js", "./styles.css", "./firebase-config.js", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (e) => {

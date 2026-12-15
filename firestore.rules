@@ -48,6 +48,22 @@ service cloud.firestore {
         allow delete: if signedIn();
       }
 
+      // Messages between a parent and one kid. Anyone in the family can post as
+      // "kid"; only the parent account can post as "parent" or delete.
+      match /messages/{id} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['kidId', 'from', 'text', 'createdAt'])
+          && request.resource.data.kidId is string
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 500
+          && (request.resource.data.from == 'kid'
+              || (request.resource.data.from == 'parent' && isParent(fid)));
+        allow update: if false;
+        allow delete: if isParent(fid);
+      }
+
       match /completions/{id} {
         allow read: if signedIn();
 

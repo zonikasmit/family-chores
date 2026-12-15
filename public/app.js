@@ -82,6 +82,52 @@ function friendlyError(e) {
   return (e && e.message) || "Something went wrong.";
 }
 
+/* ---------- messages (shared by kid and parent) ---------- */
+
+function msgMs(m) { const t = m.createdAt; return t && t.toMillis ? t.toMillis() : Date.now(); }
+function readKey(me, kidId) { return "read_" + me + "_" + kidId; }
+function unreadCount(msgs, me, kidId) {
+  const last = Number(ls.get(readKey(me, kidId))) || 0;
+  return msgs.filter((m) => m.kidId === kidId && m.from !== me && msgMs(m) > last).length;
+}
+function markRead(msgs, me, kidId) {
+  let latest = Number(ls.get(readKey(me, kidId))) || 0;
+  msgs.forEach((m) => { if (m.kidId === kidId && m.from !== me) latest = Math.max(latest, msgMs(m)); });
+  ls.set(readKey(me, kidId), String(latest));
+}
+function fmtTime(ms) {
+  const d = new Date(ms);
+  const t = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  return d.toDateString() === new Date().toDateString() ? t : DAY_NAMES[d.getDay()] + " " + d.getDate() + "/" + (d.getMonth() + 1) + " " + t;
+}
+
+// A chat between one kid and the parent. `me` is "kid" or "parent".
+function buildThread(fid, me, kidId, otherName) {
+  const chat = h("div", { class: "chat" });
+  const input = h("input", { type: "text", placeholder: "Message " + otherName + "…", maxlength: "500", autocomplete: "off" });
+  const send = async () => {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    try {
+      await addDoc(col(fid, "messages"), { kidId: kidId, from: me, text: text, createdAt: serverTimestamp() });
+    } catch (e) { input.value = text; toast(friendlyError(e)); }
+  };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send(); } });
+  const el = h("div", null, chat, h("div", { class: "sendrow" }, input, h("button", { onclick: send }, "Send")));
+  let first = true;
+  const update = (msgs) => {
+    const mine = msgs.filter((m) => m.kidId === kidId).sort((a, b) => msgMs(a) - msgMs(b));
+    const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+    fill(chat, mine.length ? mine.map((m) => h("div", { class: "bubble " + (m.from === me ? "mine" : "theirs") },
+      h("div", null, m.text),
+      h("div", { class: "time" }, fmtTime(msgMs(m))))) : h("p", { class: "muted center" }, "No messages yet. Say hi! 👋"));
+    if (first || nearBottom) chat.scrollTop = chat.scrollHeight;
+    first = false;
+  };
+  return { el, update };
+}
+
 /* ---------- state ---------- */
 
 const configMissing = String(firebaseConfig.apiKey || "").indexOf("PASTE") === 0;
@@ -216,10 +262,12 @@ function kidHome(fid, kidId) {
   let routines = [];
   let rlogs = [];
   const name = ls.get("kidName") || "there";
+  let msgs = [];
+  let tab = "chores";
   const rlist = h("div");
   const list = h("div");
   const summary = h("p", { class: "muted" });
-  show(
+  const choresView = h("div", null,
     h("div", { class: "topbar" },
       h("h1", null, "Hi " + name + "!"),
       h("button", { class: "grey small", onclick: () => { if (confirm("Switch to a different kid on this phone?")) resetDevice(); } }, "Not me")
@@ -228,6 +276,22 @@ function kidHome(fid, kidId) {
     rlist,
     list
   );
+  const thread = buildThread(fid, "kid", kidId, "your parents");
+  const msgView = h("div", null, h("h1", null, "Messages"), thread.el);
+  const content = h("div");
+  const tabbar = h("nav", { class: "tabs" });
+  const drawTabs = () => {
+    const n = unreadCount(msgs, "kid", kidId);
+    fill(tabbar, [["chores", "Chores"], ["msgs", "Messages" + (n ? " (" + n + ")" : "")]].map(([key, label]) =>
+      h("button", { class: "tab" + (tab === key ? " on" : ""), onclick: () => { tab = key; showTab(); } }, label)));
+  };
+  const showTab = () => {
+    fill(content, tab === "chores" ? choresView : msgView);
+    if (tab === "msgs") { markRead(msgs, "kid", kidId); thread.update(msgs); }
+    drawTabs();
+  };
+  show(content, tabbar);
+  showTab();
 
   const drawRoutine = () => {
     const wd = new Date().getDay();
@@ -322,6 +386,12 @@ function kidHome(fid, kidId) {
     rlogs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     drawRoutine();
   });
+  sub(query(col(fid, "messages"), where("kidId", "==", kidId)), (snap) => {
+    msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    thread.update(msgs);
+    if (tab === "msgs") markRead(msgs, "kid", kidId);
+    drawTabs();
+  });
 }
 
 /* ---------- PARENT ---------- */
@@ -374,10 +444,11 @@ async function ensureFamily(user) {
 }
 
 function parentHome(fid) {
-  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [] };
+  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [] };
   let tab = "approve";
+  let openKid = null;
   let drawList = null;
-  const tabs = [["approve", "Approve"], ["routine", "Routine"], ["chores", "Chores"], ["kids", "Kids"], ["family", "Family"]];
+  const tabs = [["approve", "Approve"], ["routine", "Routine"], ["chores", "Chores"], ["msgs", "Messages"], ["kids", "Kids"], ["family", "Family"]];
   const content = h("div");
   const tabbar = h("nav", { class: "tabs" });
 
@@ -386,19 +457,21 @@ function parentHome(fid) {
 
   function drawTabbar() {
     fill(tabbar, tabs.map(([key, label]) => {
-      const n = key === "approve" ? pendingCount() : 0;
-      return h("button", { class: "tab" + (tab === key ? " on" : ""), onclick: () => { tab = key; build(); } },
+      const n = key === "approve" ? pendingCount()
+        : key === "msgs" ? D.kids.reduce((t, k) => t + unreadCount(D.msgs, "parent", k.id), 0) : 0;
+      return h("button", { class: "tab" + (tab === key ? " on" : ""), onclick: () => { tab = key; openKid = null; build(); } },
         label + (n ? " (" + n + ")" : ""));
     }));
   }
 
-  function refresh() { drawTabbar(); if (drawList) drawList(); }
+  function refresh() { if (drawList) drawList(); drawTabbar(); }
 
   function build() {
     drawList = null;
     if (tab === "approve") buildApprove();
     else if (tab === "routine") buildRoutine();
     else if (tab === "chores") buildChores();
+    else if (tab === "msgs") buildMessages();
     else if (tab === "kids") buildKids();
     else buildFamily();
     refresh();
@@ -597,6 +670,39 @@ function parentHome(fid) {
     try { await deleteDoc(cdoc(fid, "chores", c.id)); } catch (e) { toast(friendlyError(e)); }
   }
 
+  /* --- Messages tab --- */
+  function buildMessages() {
+    const kid = openKid && D.kids.find((k) => k.id === openKid);
+    if (kid) {
+      const thread = buildThread(fid, "parent", kid.id, kid.name);
+      fill(content,
+        h("div", { class: "topbar" },
+          h("h1", null, kid.name),
+          h("button", { class: "grey small", onclick: () => { openKid = null; build(); } }, "‹ Back")),
+        thread.el);
+      drawList = () => {
+        markRead(D.msgs, "parent", kid.id);
+        thread.update(D.msgs);
+      };
+      return;
+    }
+    openKid = null;
+    const list = h("div");
+    fill(content, h("h1", null, "Messages"), list);
+    drawList = () => {
+      fill(list, D.kids.length ? D.kids.map((k) => {
+        const mine = D.msgs.filter((m) => m.kidId === k.id).sort((a, b) => msgMs(b) - msgMs(a));
+        const last = mine[0];
+        const n = unreadCount(D.msgs, "parent", k.id);
+        return h("div", { class: "card tap", onclick: () => { openKid = k.id; build(); } }, h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title" }, k.name),
+            h("div", { class: "muted small ellip" }, last ? (last.from === "parent" ? "You: " : "") + last.text : "No messages yet")),
+          n ? h("span", { class: "pill wait" }, n + " new") : null));
+      }) : h("p", { class: "muted" }, "Add a kid first (Kids tab)."));
+    };
+  }
+
   /* --- Kids tab --- */
   function buildKids() {
     const name = h("input", { type: "text", placeholder: "Kid's name" });
@@ -627,6 +733,7 @@ function parentHome(fid) {
       b.delete(cdoc(fid, "kids", k.id));
       D.chores.filter((c) => c.kidId === k.id).forEach((c) => b.delete(cdoc(fid, "chores", c.id)));
       D.routines.filter((r) => r.kidId === k.id).forEach((r) => b.delete(cdoc(fid, "routines", r.id)));
+      D.msgs.filter((m) => m.kidId === k.id).forEach((m) => b.delete(cdoc(fid, "messages", m.id)));
       await b.commit();
     } catch (e) { toast(friendlyError(e)); }
   }
@@ -659,6 +766,10 @@ function parentHome(fid) {
   });
   sub(col(fid, "routines"), (snap) => {
     D.routines = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(col(fid, "messages"), (snap) => {
+    D.msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     refresh();
   });
   sub(query(col(fid, "routineLogs"), where("date", "==", S.day)), (snap) => {

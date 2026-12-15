@@ -118,3 +118,18 @@ label { display: block; font-weight: 600; font-size: .9rem; }
 }
 .error { color: #b91c1c; }
 .topbar { display: flex; justify-content: space-between; align-items: center; }
+
+.tab { font-size: .9rem; }
+.tap { cursor: pointer; }
+.ellip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat {
+  display: flex; flex-direction: column; gap: 6px;
+  min-height: 200px; max-height: calc(100vh - 290px);
+  overflow-y: auto; padding: 8px 2px;
+}
+.bubble { max-width: 80%; padding: 8px 12px; border-radius: 16px; overflow-wrap: anywhere; }
+.bubble.mine { align-self: flex-end; background: #2563eb; color: #fff; border-bottom-right-radius: 4px; }
+.bubble.theirs { align-self: flex-start; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08); border-bottom-left-radius: 4px; }
+.bubble .time { font-size: .7rem; opacity: .7; margin-top: 2px; }
+.sendrow { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.sendrow input { margin: 0; flex: 1; }
