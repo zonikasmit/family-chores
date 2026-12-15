@@ -132,12 +132,55 @@ function chime() {
   });
 }
 
-// Returns a snapshot handler that chimes when a message from the other side arrives
-// (the first snapshot, which is just the existing history, stays silent).
-function messageNotifier(me) {
+/* Phone notifications. These work while the app is open or recently in the background.
+   (Reaching a fully closed app would need a server; this app has none.) */
+function notificationsAvailable() { return "Notification" in window; }
+
+function showNotice(title, body) {
+  if (!notificationsAvailable() || Notification.permission !== "granted") return;
+  try {
+    if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, {
+        body: body, icon: "icon-192.png", badge: "icon-192.png", tag: "family-chores-msg", renotify: true
+      })).catch(() => {});
+    }
+  } catch (e) { /* ignore */ }
+}
+
+// Number on the app icon (installed app on Android / desktop).
+function setBadge(n) {
+  try {
+    if (n > 0 && navigator.setAppBadge) navigator.setAppBadge(n).catch(() => {});
+    else if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
+  } catch (e) { /* ignore */ }
+}
+
+// A card with a button that asks permission to show notifications. Null if not needed.
+function notifyPrompt(redraw) {
+  if (!notificationsAvailable() || Notification.permission !== "default") return null;
+  return h("div", { class: "card row" },
+    h("div", { class: "grow small" }, "🔔 Get a notification when a new message arrives."),
+    h("button", { class: "small", onclick: () => {
+      Promise.resolve(Notification.requestPermission()).then(redraw, redraw);
+    } }, "Turn on"));
+}
+
+// Returns a snapshot handler for messages. When a message from the other side arrives
+// it chimes, and shows a phone notification if the app is in the background.
+// (The first snapshot is just the existing history, so it stays silent.)
+function messageNotifier(me, who) {
   let first = true;
   return (snap) => {
-    if (!first && snap.docChanges().some((c) => c.type === "added" && !c.doc.metadata.hasPendingWrites && c.doc.data().from !== me)) chime();
+    if (!first) {
+      const fresh = snap.docChanges().filter((c) => c.type === "added" && !c.doc.metadata.hasPendingWrites && c.doc.data().from !== me);
+      if (fresh.length) {
+        chime();
+        if (document.hidden) {
+          const m = fresh[fresh.length - 1].doc.data();
+          showNotice("New message from " + who(m), m.text);
+        }
+      }
+    }
     first = false;
   };
 }
@@ -428,6 +471,7 @@ function kidHome(fid, kidId) {
         h("h1", null, "Hi " + name + "! 👋"),
         h("button", { class: "grey small", onclick: () => { if (confirm("Switch to a different kid on this phone?")) resetDevice(); } }, "Not me")),
       h("p", { class: "muted" }, "What do you want to do?"),
+      notifyPrompt(drawTabs),
       tileGrid([
         { label: "My Routine", emoji: "🌅", color: "c-orange", go: go("routine") },
         { label: "My Chores", emoji: "✅", color: "c-green", go: go("chores") },
@@ -435,6 +479,7 @@ function kidHome(fid, kidId) {
       ]));
     tabbar.hidden = tab === "home";
     fill(tabbar, homeBtn(go("home")));
+    setBadge(n);
   };
   const showTab = () => {
     fill(content, tab === "home" ? homeView : tab === "chores" ? choresView : tab === "routine" ? routineView : msgView);
@@ -622,7 +667,7 @@ function kidHome(fid, kidId) {
     rotToday = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     drawRot();
   });
-  const kidNotify = messageNotifier("kid");
+  const kidNotify = messageNotifier("kid", () => "your parents");
   sub(query(col(fid, "messages"), where("kidId", "==", kidId)), (snap) => {
     kidNotify(snap);
     msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
@@ -700,13 +745,16 @@ function parentHome(fid) {
   function drawTabbar() {
     tabbar.hidden = tab === "home";
     fill(tabbar, homeBtn(goTab("home")));
+    setBadge(unreadAll());
   }
 
   function buildHome() {
     const box = h("div");
-    fill(content, h("h1", null, "Family Chores 🏡"), h("p", { class: "muted" }, "What do you want to do?"), box);
+    const promptBox = h("div");
+    fill(content, h("h1", null, "Family Chores 🏡"), h("p", { class: "muted" }, "What do you want to do?"), promptBox, box);
     drawList = () => {
       const badges = { approve: pendingCount(), msgs: unreadAll() };
+      fill(promptBox, notifyPrompt(drawList));
       fill(box, tileGrid(tabs.map(([key, label, emoji, color]) =>
         ({ label, emoji, color, badge: badges[key] || 0, go: goTab(key) }))));
     };
@@ -1183,7 +1231,7 @@ function parentHome(fid) {
     D.rotHist = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     refresh();
   });
-  const parentNotify = messageNotifier("parent");
+  const parentNotify = messageNotifier("parent", (m) => { const k = D.kids.find((x) => x.id === m.kidId); return k ? k.name : "a kid"; });
   sub(col(fid, "messages"), (snap) => {
     parentNotify(snap);
     D.msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
