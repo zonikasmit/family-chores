@@ -101,6 +101,47 @@ function fmtTime(ms) {
   return d.toDateString() === new Date().toDateString() ? t : DAY_NAMES[d.getDay()] + " " + d.getDate() + "/" + (d.getMonth() + 1) + " " + t;
 }
 
+/* Message sound: a short two-note chime made with the Web Audio API (no sound file).
+   Browsers only allow sound after the person has touched the page once, so we unlock on the first tap. */
+let audioCtx = null;
+function unlockAudio() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!audioCtx && AC) audioCtx = new AC();
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+  } catch (e) { /* ignore */ }
+}
+["pointerdown", "keydown", "touchstart"].forEach((ev) => document.addEventListener(ev, unlockAudio, { passive: true }));
+
+function chime() {
+  try { if (navigator.vibrate) navigator.vibrate([120, 60, 120]); } catch (e) { /* ignore */ }
+  if (!audioCtx || audioCtx.state !== "running") return;
+  const t0 = audioCtx.currentTime;
+  [[880, 0], [1318.5, 0.14]].forEach(([freq, at]) => {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, t0 + at);
+    gain.gain.exponentialRampToValueAtTime(0.35, t0 + at + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + 0.45);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(t0 + at);
+    osc.stop(t0 + at + 0.5);
+  });
+}
+
+// Returns a snapshot handler that chimes when a message from the other side arrives
+// (the first snapshot, which is just the existing history, stays silent).
+function messageNotifier(me) {
+  let first = true;
+  return (snap) => {
+    if (!first && snap.docChanges().some((c) => c.type === "added" && !c.doc.metadata.hasPendingWrites && c.doc.data().from !== me)) chime();
+    first = false;
+  };
+}
+
 // A chat between one kid and the parent. `me` is "kid" or "parent".
 function buildThread(fid, me, kidId, otherName) {
   const chat = h("div", { class: "chat" });
@@ -126,6 +167,38 @@ function buildThread(fid, me, kidId, otherName) {
     first = false;
   };
   return { el, update };
+}
+
+/* ---------- routine step form (used by kids for their own steps) ---------- */
+
+function stepFields(init) {
+  const i = init || {};
+  const title = h("input", { type: "text", placeholder: "e.g. Read for 10 minutes", maxlength: "60", value: i.title || "" });
+  const block = h("select", null, BLOCKS.map(([k, l]) => h("option", { value: k }, l)));
+  block.value = i.block || "morning";
+  const have = i.days || ALL_DAYS;
+  const boxes = ALL_DAYS.map((d) => h("input", { type: "checkbox", value: String(d), checked: have.indexOf(d) >= 0 }));
+  const skip = h("input", { type: "checkbox", checked: !!i.skipHol });
+  const err = h("p", { class: "error" });
+  const el = h("div", null,
+    h("label", null, "Step"), title,
+    h("label", null, "When"), block,
+    h("label", null, "Days"),
+    h("div", { class: "days" }, ALL_DAYS.map((d) => h("label", null, boxes[d], DAY_NAMES[d]))),
+    h("label", { class: "check" }, skip, "🏖️ Skip on holiday"),
+    err);
+  return {
+    el,
+    read() {
+      fill(err, "");
+      const t = title.value.trim();
+      const days = boxes.filter((b) => b.checked).map((b) => Number(b.value));
+      if (!t) { fill(err, "Give the step a name."); return null; }
+      if (!days.length) { fill(err, "Pick at least one day."); return null; }
+      return { title: t, block: block.value, days: days, skipHol: skip.checked };
+    },
+    reset() { title.value = ""; skip.checked = false; boxes.forEach((b) => { b.checked = true; }); }
+  };
 }
 
 /* ---------- holiday mode ---------- */
@@ -333,7 +406,15 @@ function kidHome(fid, kidId) {
   );
   let holiday = null;
   const holBar = h("div");
-  const routineView = h("div", null, h("h1", null, "My Routine 🌅"), holBar, rlist);
+  const addF = stepFields();
+  const ownList = h("div");
+  const ownBox = h("div", null,
+    h("h2", null, "My own steps"),
+    h("p", { class: "muted small" }, "Add extra things to your routine. You can change or delete these any time."),
+    h("div", { class: "card" }, addF.el, h("button", { onclick: () => addOwn() }, "Add my step")),
+    ownList);
+  const routineView = h("div", null, h("h1", null, "My Routine 🌅"), holBar, rlist, ownBox);
+  let editingOwn = null;
   const thread = buildThread(fid, "kid", kidId, "your parents");
   const msgView = h("div", null, h("h1", null, "Messages"), thread.el);
   const homeView = h("div");
@@ -395,7 +476,46 @@ function kidHome(fid, kidId) {
     try { await deleteDoc(cdoc(fid, "rotLogs", l.id)); } catch (e) { toast(friendlyError(e)); }
   };
 
+  const addOwn = async () => {
+    const v = addF.read();
+    if (!v) return;
+    try {
+      await addDoc(col(fid, "routines"), Object.assign({ kidId: kidId, createdBy: "kid", order: Date.now(), createdAt: serverTimestamp() }, v));
+      addF.reset();
+    } catch (e) { toast(friendlyError(e)); }
+  };
+  const removeOwn = async (r) => {
+    if (!confirm("Delete \"" + r.title + "\"?")) return;
+    try { await deleteDoc(cdoc(fid, "routines", r.id)); } catch (e) { toast(friendlyError(e)); }
+  };
+  const drawOwn = () => {
+    const mine = routines.filter((r) => r.createdBy === "kid")
+      .sort((a, b) => (a.order || 0) - (b.order || 0) || a.title.localeCompare(b.title));
+    fill(ownList, mine.map((r) => {
+      if (editingOwn === r.id) {
+        const f = stepFields(r);
+        return h("div", { class: "card" }, f.el,
+          h("button", { class: "green", onclick: async () => {
+            const v = f.read();
+            if (!v) return;
+            try { await updateDoc(cdoc(fid, "routines", r.id), v); editingOwn = null; drawOwn(); }
+            catch (e) { toast(friendlyError(e)); }
+          } }, "Save"), " ",
+          h("button", { class: "grey", onclick: () => { editingOwn = null; drawOwn(); } }, "Cancel"));
+      }
+      const blk = BLOCKS.find((b) => b[0] === r.block);
+      const dayText = (r.days || ALL_DAYS).length === 7 ? "Every day" : r.days.map((d) => DAY_NAMES[d]).join(" ");
+      return h("div", { class: "card" }, h("div", { class: "row" },
+        h("div", { class: "grow" },
+          h("div", { class: "title" }, r.title),
+          h("div", { class: "muted small" }, (blk ? blk[1] + " · " : "") + dayText + (r.skipHol ? " · 🏖️ skipped on holiday" : ""))),
+        h("button", { class: "grey small", onclick: () => { editingOwn = r.id; drawOwn(); } }, "Edit"),
+        h("button", { class: "red small", onclick: () => removeOwn(r) }, "Delete")));
+    }));
+  };
+
   const drawRoutine = () => {
+    drawOwn();
     const wd = new Date().getDay();
     const onHol = isHoliday(holiday, S.day);
     fill(holBar, onHol ? h("div", { class: "card holiday" }, "🏖️ Holiday mode: some steps are skipped. Enjoy!") : null);
@@ -502,7 +622,9 @@ function kidHome(fid, kidId) {
     rotToday = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     drawRot();
   });
+  const kidNotify = messageNotifier("kid");
   sub(query(col(fid, "messages"), where("kidId", "==", kidId)), (snap) => {
+    kidNotify(snap);
     msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     thread.update(msgs);
     if (tab === "msgs") markRead(msgs, "kid", kidId);
@@ -809,7 +931,7 @@ function parentHome(fid) {
             sections.push(h("div", { class: "card" }, h("div", { class: "row" },
               h("div", { class: "grow" },
                 h("div", { class: "title" }, (doneIds[r.id] ? "✓ " : "") + r.title),
-                h("div", { class: "muted small" }, dayText + (r.skipHol ? " · 🏖️ skipped on holiday" : ""))),
+                h("div", { class: "muted small" }, dayText + (r.skipHol ? " · 🏖️ skipped on holiday" : "") + (r.createdBy === "kid" ? " · added by kid" : ""))),
               h("button", { class: "grey small", onclick: () => { editingId = r.id; drawList(); } }, "Edit"),
               h("button", { class: "red small", onclick: () => removeRoutine(r) }, "Delete"))));
           });
@@ -1061,7 +1183,9 @@ function parentHome(fid) {
     D.rotHist = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     refresh();
   });
+  const parentNotify = messageNotifier("parent");
   sub(col(fid, "messages"), (snap) => {
+    parentNotify(snap);
     D.msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     refresh();
   });

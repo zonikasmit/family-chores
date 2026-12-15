@@ -33,10 +33,29 @@ service cloud.firestore {
         allow write: if isParent(fid);
       }
 
-      // Routine steps (morning / afternoon / evening). Only a parent edits them.
+      // Routine steps (morning / afternoon / evening).
+      // Parent-made steps are fixed. Kids can add, change and delete their own
+      // extra steps (marked createdBy == 'kid'), never the parent's.
       match /routines/{id} {
         allow read: if signedIn();
-        allow write: if isParent(fid);
+        allow create: if isParent(fid)
+          || (signedIn()
+              && request.resource.data.keys().hasOnly(['title', 'kidId', 'block', 'days', 'skipHol', 'createdBy', 'order', 'createdAt'])
+              && request.resource.data.createdBy == 'kid'
+              && request.resource.data.title is string
+              && request.resource.data.title.size() > 0
+              && request.resource.data.title.size() <= 60
+              && request.resource.data.block in ['morning', 'afternoon', 'evening']);
+        allow update: if isParent(fid)
+          || (signedIn()
+              && resource.data.createdBy == 'kid'
+              && request.resource.data.createdBy == 'kid'
+              && request.resource.data.kidId == resource.data.kidId
+              && request.resource.data.title is string
+              && request.resource.data.title.size() > 0
+              && request.resource.data.title.size() <= 60
+              && request.resource.data.block in ['morning', 'afternoon', 'evening']);
+        allow delete: if isParent(fid) || (signedIn() && resource.data.createdBy == 'kid');
       }
 
       // Kids tick routine steps off themselves; no approval needed, no minutes involved.
