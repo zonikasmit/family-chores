@@ -131,5 +131,7 @@ label { display: block; font-weight: 600; font-size: .9rem; }
 .bubble.mine { align-self: flex-end; background: #2563eb; color: #fff; border-bottom-right-radius: 4px; }
 .bubble.theirs { align-self: flex-start; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08); border-bottom-left-radius: 4px; }
 .bubble .time { font-size: .7rem; opacity: .7; margin-top: 2px; }
+.rate { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.logrow { margin-top: 8px; }
 .sendrow { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 .sendrow input { margin: 0; flex: 1; }

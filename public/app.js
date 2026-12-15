@@ -5,7 +5,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, collection,
-  query, where, onSnapshot, serverTimestamp, writeBatch
+  query, where, orderBy, limit, onSnapshot, serverTimestamp, writeBatch
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -126,6 +126,41 @@ function buildThread(fid, me, kidId, otherName) {
     first = false;
   };
   return { el, update };
+}
+
+/* ---------- weekly rotation ---------- */
+
+// Three jobs that rotate between kids every Monday, in this order.
+const ROT = [
+  { id: "kitchen", name: "Kitchen" },
+  { id: "pet", name: "Pet Cleanup" },
+  { id: "dog", name: "Dog food and Water" }
+];
+const rotName = (id) => { const c = ROT.find((x) => x.id === id); return c ? c.name : id; };
+
+function dayToDate(s) { const p = s.split("-"); return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]), 12); }
+function dateToDay(d) {
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+function mondayOf(s) { const d = dayToDate(s); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dateToDay(d); }
+function addWeeks(s, n) { const d = dayToDate(s); d.setDate(d.getDate() + 7 * n); return dateToDay(d); }
+function weeksBetween(a, b) { return Math.round((dayToDate(b) - dayToDate(a)) / (7 * 86400000)); }
+
+// Each kid moves on to the next job in the list.
+function rotateAssign(assign, n) {
+  const out = {};
+  ROT.forEach((c, i) => { if (assign[c.id]) out[ROT[(i + n) % ROT.length].id] = assign[c.id]; });
+  return out;
+}
+
+// Who does what in the week starting `week` (a Monday). `rots` are the saved weeks.
+// A saved week wins. Otherwise carry on from the latest earlier saved week.
+function effectiveAssign(rots, week) {
+  const exact = rots.find((r) => r.id === week);
+  if (exact) return { assign: exact.assign || {}, source: "set" };
+  const earlier = rots.filter((r) => r.id < week).sort((a, b) => b.id.localeCompare(a.id))[0];
+  if (earlier) return { assign: rotateAssign(earlier.assign || {}, weeksBetween(earlier.id, week)), source: "auto" };
+  return { assign: {}, source: "none" };
 }
 
 /* ---------- state ---------- */
@@ -267,12 +302,16 @@ function kidHome(fid, kidId) {
   const rlist = h("div");
   const list = h("div");
   const summary = h("p", { class: "muted" });
+  let rots = [];
+  let rotToday = [];
+  const rotList = h("div");
   const choresView = h("div", null,
     h("div", { class: "topbar" },
       h("h1", null, "Hi " + name + "!"),
       h("button", { class: "grey small", onclick: () => { if (confirm("Switch to a different kid on this phone?")) resetDevice(); } }, "Not me")
     ),
     summary,
+    rotList,
     rlist,
     list
   );
@@ -292,6 +331,38 @@ function kidHome(fid, kidId) {
   };
   show(content, tabbar);
   showTab();
+
+  const drawRot = () => {
+    const week = mondayOf(S.day);
+    const assign = effectiveAssign(rots, week).assign;
+    const mine = ROT.filter((c) => assign[c.id] === kidId);
+    if (!mine.length) { fill(rotList); return; }
+    const parts = [h("h2", null, "⭐ This week's job")];
+    mine.forEach((c) => {
+      const logs = rotToday.filter((l) => l.chore === c.id).sort((a, b) => msgMs(a) - msgMs(b));
+      parts.push(h("div", { class: "card" },
+        h("div", { class: "row" },
+          h("div", { class: "grow title" }, c.name),
+          h("button", { class: "green", onclick: () => logRot(c, week) }, "I did it ✓")),
+        logs.map((l) => h("div", { class: "row small logrow" },
+          h("div", { class: "grow muted" }, "Done at " + fmtTime(msgMs(l))),
+          l.status === "rated" ? h("span", { class: "pill ok" }, l.percent + "%")
+            : [h("span", { class: "pill wait" }, "Waiting"), " ",
+               h("button", { class: "grey small", onclick: () => undoRot(l) }, "Undo")]))));
+    });
+    fill(rotList, parts);
+  };
+
+  const logRot = async (c, week) => {
+    try {
+      await addDoc(col(fid, "rotLogs"), {
+        kidId: kidId, chore: c.id, date: S.day, weekStart: week, status: "pending", createdAt: serverTimestamp()
+      });
+    } catch (e) { toast(friendlyError(e)); }
+  };
+  const undoRot = async (l) => {
+    try { await deleteDoc(cdoc(fid, "rotLogs", l.id)); } catch (e) { toast(friendlyError(e)); }
+  };
 
   const drawRoutine = () => {
     const wd = new Date().getDay();
@@ -386,6 +457,14 @@ function kidHome(fid, kidId) {
     rlogs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     drawRoutine();
   });
+  sub(col(fid, "rotation"), (snap) => {
+    rots = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    drawRot();
+  });
+  sub(query(col(fid, "rotLogs"), where("kidId", "==", kidId), where("date", "==", S.day)), (snap) => {
+    rotToday = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    drawRot();
+  });
   sub(query(col(fid, "messages"), where("kidId", "==", kidId)), (snap) => {
     msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     thread.update(msgs);
@@ -444,7 +523,7 @@ async function ensureFamily(user) {
 }
 
 function parentHome(fid) {
-  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [] };
+  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [], rots: [], rotPending: [], rotHist: [] };
   let tab = "approve";
   let openKid = null;
   let drawList = null;
@@ -453,7 +532,7 @@ function parentHome(fid) {
   const tabbar = h("nav", { class: "tabs" });
 
   const kidName = (id) => { const k = D.kids.find((x) => x.id === id); return k ? k.name : "?"; };
-  const pendingCount = () => D.comps.filter((c) => c.status === "pending").length;
+  const pendingCount = () => D.comps.filter((c) => c.status === "pending").length + D.rotPending.length;
 
   function drawTabbar() {
     fill(tabbar, tabs.map(([key, label]) => {
@@ -509,8 +588,29 @@ function parentHome(fid) {
         }
         sections.push(parts);
       });
+      if (D.rotPending.length) {
+        sections.push(h("h2", null, "Rotating jobs: how well was it done?"));
+        D.rotPending.slice().sort((a, b) => msgMs(a) - msgMs(b)).forEach((l) => {
+          sections.push(h("div", { class: "card" },
+            h("div", { class: "row" },
+              h("div", { class: "grow" },
+                h("div", { class: "title" }, kidName(l.kidId) + ": " + rotName(l.chore)),
+                h("div", { class: "muted small" }, "Done " + fmtTime(msgMs(l)))),
+              h("button", { class: "grey small", onclick: () => rejectRot(l) }, "✕")),
+            h("div", { class: "rate" }, [100, 75, 50, 25, 0].map((p) =>
+              h("button", { class: (p === 0 ? "red" : "green") + " small", onclick: () => rateRot(l, p) }, p + "%")))));
+        });
+      }
       fill(list, sections.length ? sections : h("div", { class: "card center" }, "Nothing waiting 🎉"));
     };
+  }
+
+  async function rateRot(l, p) {
+    try { await updateDoc(cdoc(fid, "rotLogs", l.id), { status: "rated", percent: p, ratedAt: serverTimestamp() }); }
+    catch (e) { toast(friendlyError(e)); }
+  }
+  async function rejectRot(l) {
+    try { await deleteDoc(cdoc(fid, "rotLogs", l.id)); } catch (e) { toast(friendlyError(e)); }
   }
 
   async function approve(c) {
@@ -665,8 +765,65 @@ function parentHome(fid) {
       } catch (e) { fill(msg, friendlyError(e)); }
     };
 
+    const rotBox = h("div", { class: "card" });
+    const histBox = h("div");
+    let rotOff = 0;
+    let draft = null;
+    let draftWeek = null;
+
+    const drawRotation = () => {
+      const week = addWeeks(mondayOf(S.day), rotOff);
+      const eff = effectiveAssign(D.rots, week);
+      if (draftWeek !== week) { draft = null; draftWeek = week; }
+      const cur = draft || eff.assign;
+      const selects = ROT.map((c) => {
+        const s = h("select", { onchange: () => { draft = values(); } },
+          h("option", { value: "" }, "— nobody —"),
+          D.kids.map((k) => h("option", { value: k.id }, k.name)));
+        s.value = cur[c.id] || "";
+        return s;
+      });
+      const values = () => {
+        const out = {};
+        ROT.forEach((c, i) => { if (selects[i].value) out[c.id] = selects[i].value; });
+        return out;
+      };
+      const d = dayToDate(week);
+      const note = draft ? "Not saved yet."
+        : eff.source === "set" ? "Saved for this week."
+        : eff.source === "auto" ? "Pre-selected: everyone moved on to the next job. Tap Save to confirm, or change it first."
+        : "Nothing set yet. Choose who starts on each job, then Save. After that it rotates by itself every Monday.";
+      const save = async () => {
+        try {
+          await setDoc(cdoc(fid, "rotation", week), { assign: values(), updatedAt: serverTimestamp() });
+          draft = null;
+          drawRotation();
+        } catch (e) { toast(friendlyError(e)); }
+      };
+      fill(rotBox,
+        h("p", { class: "title" }, "Weekly rotation"),
+        h("div", { class: "row" },
+          h("button", { class: (rotOff === 0 ? "" : "grey ") + "small", onclick: () => { rotOff = 0; drawRotation(); } }, "This week"),
+          h("button", { class: (rotOff === 1 ? "" : "grey ") + "small", onclick: () => { rotOff = 1; drawRotation(); } }, "Next week"),
+          h("div", { class: "grow muted small" }, "From Mon " + d.getDate() + "/" + (d.getMonth() + 1))),
+        ROT.map((c, i) => [h("label", null, c.name), selects[i]]),
+        h("p", { class: "muted small" }, note),
+        h("button", { class: "green", onclick: save }, "Save"));
+
+      const hist = D.rotHist.slice().sort((a, b) => msgMs(b) - msgMs(a)).slice(0, 50);
+      fill(histBox,
+        h("h2", null, "Rotating job history"),
+        hist.length ? hist.map((l) => h("div", { class: "card" }, h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title" }, kidName(l.kidId) + ": " + rotName(l.chore)),
+            h("div", { class: "muted small" }, fmtTime(msgMs(l)))),
+          l.status === "rated" ? h("span", { class: "pill ok" }, l.percent + "%") : h("span", { class: "pill wait" }, "Waiting"))))
+          : h("p", { class: "muted" }, "Nothing recorded yet."));
+    };
+
     fill(content,
       h("h1", null, "Chores"),
+      rotBox,
       h("div", { class: "card" },
         h("label", null, "Chore"), title,
         h("label", null, "For"), kidSel,
@@ -674,9 +831,11 @@ function parentHome(fid) {
         h("label", null, "Days"), days,
         msg,
         h("button", { onclick: add }, "Add chore")),
-      list);
+      list,
+      histBox);
 
     drawList = () => {
+      drawRotation();
       const prev = kidSel.value;
       fill(kidSel, D.kids.map((k) => h("option", { value: k.id }, k.name)));
       if (prev && D.kids.some((k) => k.id === prev)) kidSel.value = prev;
@@ -800,6 +959,18 @@ function parentHome(fid) {
   });
   sub(col(fid, "routines"), (snap) => {
     D.routines = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(col(fid, "rotation"), (snap) => {
+    D.rots = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(query(col(fid, "rotLogs"), where("status", "==", "pending")), (snap) => {
+    D.rotPending = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(query(col(fid, "rotLogs"), orderBy("createdAt", "desc"), limit(100)), (snap) => {
+    D.rotHist = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     refresh();
   });
   sub(col(fid, "messages"), (snap) => {

@@ -64,6 +64,25 @@ service cloud.firestore {
         allow delete: if isParent(fid);
       }
 
+      // Weekly rotation of the shared jobs (doc id = the Monday, who does which job).
+      match /rotation/{week} {
+        allow read: if signedIn();
+        allow write: if isParent(fid);
+      }
+
+      // Each time a kid does a rotating job. Kids add "pending" entries (or undo them);
+      // only the parent rates them with a percentage.
+      match /rotLogs/{id} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['kidId', 'chore', 'date', 'weekStart', 'status', 'createdAt'])
+          && request.resource.data.status == 'pending'
+          && request.resource.data.chore in ['kitchen', 'pet', 'dog']
+          && request.resource.data.kidId is string;
+        allow update: if isParent(fid);
+        allow delete: if isParent(fid) || resource.data.status == 'pending';
+      }
+
       match /completions/{id} {
         allow read: if signedIn();
 
