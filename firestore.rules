@@ -33,6 +33,21 @@ service cloud.firestore {
         allow write: if isParent(fid);
       }
 
+      // Routine steps (morning / afternoon / evening). Only a parent edits them.
+      match /routines/{id} {
+        allow read: if signedIn();
+        allow write: if isParent(fid);
+      }
+
+      // Kids tick routine steps off themselves; no approval needed, no minutes involved.
+      match /routineLogs/{id} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && exists(/databases/$(database)/documents/families/$(fid)/routines/$(request.resource.data.routineId));
+        allow update: if false;
+        allow delete: if signedIn();
+      }
+
       match /completions/{id} {
         allow read: if signedIn();
 

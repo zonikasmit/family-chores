@@ -1,7 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getAuth, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword,
-  createUserWithEmailAndPassword, signOut
+  createUserWithEmailAndPassword, sendPasswordResetEmail, signOut
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, collection,
@@ -14,6 +14,7 @@ import { firebaseConfig } from "./firebase-config.js";
 const app = document.getElementById("app");
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
+const BLOCKS = [["morning", "Morning", "🌅"], ["afternoon", "Afternoon", "☀️"], ["evening", "Evening", "🌙"]];
 
 const ls = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
@@ -212,7 +213,10 @@ function kidPick(fid) {
 function kidHome(fid, kidId) {
   let chores = [];
   let comps = [];
+  let routines = [];
+  let rlogs = [];
   const name = ls.get("kidName") || "there";
+  const rlist = h("div");
   const list = h("div");
   const summary = h("p", { class: "muted" });
   show(
@@ -221,8 +225,40 @@ function kidHome(fid, kidId) {
       h("button", { class: "grey small", onclick: () => { if (confirm("Switch to a different kid on this phone?")) resetDevice(); } }, "Not me")
     ),
     summary,
+    rlist,
     list
   );
+
+  const drawRoutine = () => {
+    const wd = new Date().getDay();
+    const todays = routines.filter((r) => (r.days || ALL_DAYS).indexOf(wd) >= 0);
+    const done = {};
+    rlogs.forEach((l) => { done[l.routineId] = l; });
+    const sections = [];
+    BLOCKS.forEach(([key, label, icon]) => {
+      const items = todays.filter((r) => r.block === key)
+        .sort((a, b) => (a.order || 0) - (b.order || 0) || a.title.localeCompare(b.title));
+      if (!items.length) return;
+      const n = items.filter((r) => done[r.id]).length;
+      sections.push(h("h2", null, icon + " " + label + " (" + n + "/" + items.length + ")"));
+      items.forEach((r) => {
+        const on = !!done[r.id];
+        sections.push(h("div", { class: "card" }, h("div", { class: "row" },
+          h("div", { class: "grow title" }, (on ? "✓ " : "") + r.title),
+          on ? h("button", { class: "grey small", onclick: () => toggleRoutine(r, true) }, "Undo")
+             : h("button", { class: "green", onclick: () => toggleRoutine(r, false) }, "Done ✓"))));
+      });
+    });
+    fill(rlist, sections);
+  };
+
+  const toggleRoutine = async (r, isDone) => {
+    const ref = cdoc(fid, "routineLogs", S.day + "_" + kidId + "_" + r.id);
+    try {
+      if (isDone) await deleteDoc(ref);
+      else await setDoc(ref, { routineId: r.id, kidId: kidId, date: S.day, createdAt: serverTimestamp() });
+    } catch (e) { toast(friendlyError(e)); }
+  };
 
   const draw = () => {
     const wd = new Date().getDay();
@@ -278,6 +314,14 @@ function kidHome(fid, kidId) {
     comps = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     draw();
   });
+  sub(query(col(fid, "routines"), where("kidId", "==", kidId)), (snap) => {
+    routines = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    drawRoutine();
+  });
+  sub(query(col(fid, "routineLogs"), where("kidId", "==", kidId), where("date", "==", S.day)), (snap) => {
+    rlogs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    drawRoutine();
+  });
 }
 
 /* ---------- PARENT ---------- */
@@ -297,6 +341,15 @@ function parentAuth() {
     fill(msg, "");
     try { await fn(auth, email.value.trim(), pass.value); } catch (e) { fill(msg, friendlyError(e)); }
   };
+  const forgot = async () => {
+    const e = email.value.trim();
+    if (!e) { fill(msg, "Type your email above first, then tap Forgot password."); return; }
+    try {
+      await sendPasswordResetEmail(auth, e);
+      fill(msg, "");
+      toast("If that email has an account, a reset link is on its way. Check spam too.");
+    } catch (err) { fill(msg, friendlyError(err)); }
+  };
   show(
     h("h1", null, "Parent sign in"),
     h("p", { class: "muted" }, "First time? Enter an email and password and tap Create account."),
@@ -305,6 +358,7 @@ function parentAuth() {
     msg,
     h("button", { class: "big", onclick: run(signInWithEmailAndPassword) }, "Sign in"),
     h("button", { class: "big grey", onclick: run(createUserWithEmailAndPassword) }, "Create account"),
+    h("p", { class: "center" }, h("button", { class: "grey small", onclick: forgot }, "Forgot password?")),
     h("p", { class: "center" }, h("button", { class: "grey small", onclick: resetDevice }, "Back"))
   );
 }
@@ -320,10 +374,10 @@ async function ensureFamily(user) {
 }
 
 function parentHome(fid) {
-  const D = { kids: [], chores: [], comps: [] };
+  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [] };
   let tab = "approve";
   let drawList = null;
-  const tabs = [["approve", "Approve"], ["chores", "Chores"], ["kids", "Kids"], ["family", "Family"]];
+  const tabs = [["approve", "Approve"], ["routine", "Routine"], ["chores", "Chores"], ["kids", "Kids"], ["family", "Family"]];
   const content = h("div");
   const tabbar = h("nav", { class: "tabs" });
 
@@ -343,6 +397,7 @@ function parentHome(fid) {
   function build() {
     drawList = null;
     if (tab === "approve") buildApprove();
+    else if (tab === "routine") buildRoutine();
     else if (tab === "chores") buildChores();
     else if (tab === "kids") buildKids();
     else buildFamily();
@@ -400,6 +455,82 @@ function parentHome(fid) {
       list.forEach((c) => b.update(cdoc(fid, "completions", c.id), { status: "granted" }));
       await b.commit();
     } catch (e) { toast(friendlyError(e)); }
+  }
+
+  /* --- Routine tab --- */
+  function buildRoutine() {
+    const title = h("input", { type: "text", placeholder: "e.g. Brush teeth" });
+    const kidSel = h("select");
+    const blockSel = h("select", null, BLOCKS.map(([k, l]) => h("option", { value: k }, l)));
+    const dayBoxes = ALL_DAYS.map((d) => h("input", { type: "checkbox", value: String(d), checked: true }));
+    const days = h("div", { class: "days" }, ALL_DAYS.map((d) => h("label", null, dayBoxes[d], DAY_NAMES[d])));
+    const msg = h("p", { class: "error" });
+    const list = h("div");
+
+    const add = async () => {
+      fill(msg, "");
+      const t = title.value.trim();
+      const chosen = dayBoxes.filter((b) => b.checked).map((b) => Number(b.value));
+      if (!kidSel.value) { fill(msg, "Add a kid first (Kids tab)."); return; }
+      if (!t) { fill(msg, "Give the step a name."); return; }
+      if (!chosen.length) { fill(msg, "Pick at least one day."); return; }
+      try {
+        await addDoc(col(fid, "routines"), {
+          title: t, kidId: kidSel.value, block: blockSel.value, days: chosen,
+          order: Date.now(), createdAt: serverTimestamp()
+        });
+        title.value = "";
+      } catch (e) { fill(msg, friendlyError(e)); }
+    };
+
+    fill(content,
+      h("h1", null, "Routine"),
+      h("div", { class: "card" },
+        h("label", null, "Step"), title,
+        h("label", null, "For"), kidSel,
+        h("label", null, "When"), blockSel,
+        h("label", null, "Days"), days,
+        msg,
+        h("button", { onclick: add }, "Add step")),
+      list);
+
+    drawList = () => {
+      const prev = kidSel.value;
+      fill(kidSel, D.kids.map((k) => h("option", { value: k.id }, k.name)));
+      if (prev && D.kids.some((k) => k.id === prev)) kidSel.value = prev;
+
+      const wd = new Date().getDay();
+      const sections = [];
+      D.kids.forEach((k) => {
+        const mine = D.routines.filter((r) => r.kidId === k.id);
+        if (!mine.length) return;
+        const doneIds = {};
+        D.rlogs.filter((l) => l.kidId === k.id).forEach((l) => { doneIds[l.routineId] = true; });
+        sections.push(h("h2", null, k.name));
+        BLOCKS.forEach(([key, label, icon]) => {
+          const items = mine.filter((r) => r.block === key)
+            .sort((a, b) => (a.order || 0) - (b.order || 0) || a.title.localeCompare(b.title));
+          if (!items.length) return;
+          const todays = items.filter((r) => (r.days || ALL_DAYS).indexOf(wd) >= 0);
+          const n = todays.filter((r) => doneIds[r.id]).length;
+          sections.push(h("p", { class: "muted small" }, icon + " " + label + " · today " + n + "/" + todays.length));
+          items.forEach((r) => {
+            const dayText = (r.days || ALL_DAYS).length === 7 ? "Every day" : r.days.map((d) => DAY_NAMES[d]).join(" ");
+            sections.push(h("div", { class: "card" }, h("div", { class: "row" },
+              h("div", { class: "grow" },
+                h("div", { class: "title" }, (doneIds[r.id] ? "✓ " : "") + r.title),
+                h("div", { class: "muted small" }, dayText)),
+              h("button", { class: "red small", onclick: () => removeRoutine(r) }, "Delete"))));
+          });
+        });
+      });
+      fill(list, sections.length ? sections : h("p", { class: "muted" }, "No routine steps yet."));
+    };
+  }
+
+  async function removeRoutine(r) {
+    if (!confirm("Delete \"" + r.title + "\"?")) return;
+    try { await deleteDoc(cdoc(fid, "routines", r.id)); } catch (e) { toast(friendlyError(e)); }
   }
 
   /* --- Chores tab --- */
@@ -495,6 +626,7 @@ function parentHome(fid) {
       const b = writeBatch(db);
       b.delete(cdoc(fid, "kids", k.id));
       D.chores.filter((c) => c.kidId === k.id).forEach((c) => b.delete(cdoc(fid, "chores", c.id)));
+      D.routines.filter((r) => r.kidId === k.id).forEach((r) => b.delete(cdoc(fid, "routines", r.id)));
       await b.commit();
     } catch (e) { toast(friendlyError(e)); }
   }
@@ -523,6 +655,14 @@ function parentHome(fid) {
   });
   sub(col(fid, "chores"), (snap) => {
     D.chores = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(col(fid, "routines"), (snap) => {
+    D.routines = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(query(col(fid, "routineLogs"), where("date", "==", S.day)), (snap) => {
+    D.rlogs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     refresh();
   });
   sub(query(col(fid, "completions"), where("status", "in", ["pending", "approved"])), (snap) => {
