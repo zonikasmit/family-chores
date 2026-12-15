@@ -128,6 +128,18 @@ function buildThread(fid, me, kidId, otherName) {
   return { el, update };
 }
 
+/* ---------- home screen tiles ---------- */
+
+// items: [{ label, emoji, color, badge, go }]
+function tileGrid(items) {
+  return h("div", { class: "tiles" }, items.map((t) =>
+    h("button", { class: "tile " + t.color, onclick: t.go },
+      h("span", { class: "emoji" }, t.emoji),
+      h("span", { class: "tlabel" }, t.label),
+      t.badge ? h("span", { class: "badge" }, t.badge) : null)));
+}
+const homeBtn = (go) => h("button", { class: "homebtn", onclick: go }, "🏠 Home");
+
 /* ---------- weekly rotation ---------- */
 
 // Three jobs that rotate between kids every Monday, in this order.
@@ -298,7 +310,7 @@ function kidHome(fid, kidId) {
   let rlogs = [];
   const name = ls.get("kidName") || "there";
   let msgs = [];
-  let tab = "chores";
+  let tab = "home";
   const rlist = h("div");
   const list = h("div");
   const summary = h("p", { class: "muted" });
@@ -317,15 +329,26 @@ function kidHome(fid, kidId) {
   );
   const thread = buildThread(fid, "kid", kidId, "your parents");
   const msgView = h("div", null, h("h1", null, "Messages"), thread.el);
+  const homeView = h("div");
   const content = h("div");
   const tabbar = h("nav", { class: "tabs" });
+  const go = (key) => () => { tab = key; showTab(); };
   const drawTabs = () => {
     const n = unreadCount(msgs, "kid", kidId);
-    fill(tabbar, [["chores", "Chores"], ["msgs", "Messages" + (n ? " (" + n + ")" : "")]].map(([key, label]) =>
-      h("button", { class: "tab" + (tab === key ? " on" : ""), onclick: () => { tab = key; showTab(); } }, label)));
+    fill(homeView,
+      h("div", { class: "topbar" },
+        h("h1", null, "Hi " + name + "! 👋"),
+        h("button", { class: "grey small", onclick: () => { if (confirm("Switch to a different kid on this phone?")) resetDevice(); } }, "Not me")),
+      h("p", { class: "muted" }, "What do you want to do?"),
+      tileGrid([
+        { label: "My Chores", emoji: "✅", color: "c-green", go: go("chores") },
+        { label: "Messages", emoji: "💬", color: "c-blue", badge: n || 0, go: go("msgs") }
+      ]));
+    tabbar.hidden = tab === "home";
+    fill(tabbar, homeBtn(go("home")));
   };
   const showTab = () => {
-    fill(content, tab === "chores" ? choresView : msgView);
+    fill(content, tab === "home" ? homeView : tab === "chores" ? choresView : msgView);
     if (tab === "msgs") { markRead(msgs, "kid", kidId); thread.update(msgs); }
     drawTabs();
   };
@@ -524,30 +547,41 @@ async function ensureFamily(user) {
 
 function parentHome(fid) {
   const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [], rots: [], rotPending: [], rotHist: [] };
-  let tab = "approve";
+  let tab = "home";
   let openKid = null;
   let drawList = null;
-  const tabs = [["approve", "Approve"], ["routine", "Routine"], ["chores", "Chores"], ["msgs", "Messages"], ["kids", "Kids"], ["family", "Family"]];
+  const tabs = [["approve", "Approve", "✅", "c-green"], ["routine", "Routine", "🌅", "c-orange"], ["chores", "Chores", "🧹", "c-purple"],
+    ["msgs", "Messages", "💬", "c-blue"], ["kids", "Kids", "🧒", "c-pink"], ["family", "Family", "🏠", "c-teal"]];
   const content = h("div");
   const tabbar = h("nav", { class: "tabs" });
 
   const kidName = (id) => { const k = D.kids.find((x) => x.id === id); return k ? k.name : "?"; };
   const pendingCount = () => D.comps.filter((c) => c.status === "pending").length + D.rotPending.length;
 
+  const unreadAll = () => D.kids.reduce((t, k) => t + unreadCount(D.msgs, "parent", k.id), 0);
+  const goTab = (key) => () => { tab = key; openKid = null; build(); };
+
   function drawTabbar() {
-    fill(tabbar, tabs.map(([key, label]) => {
-      const n = key === "approve" ? pendingCount()
-        : key === "msgs" ? D.kids.reduce((t, k) => t + unreadCount(D.msgs, "parent", k.id), 0) : 0;
-      return h("button", { class: "tab" + (tab === key ? " on" : ""), onclick: () => { tab = key; openKid = null; build(); } },
-        label + (n ? " (" + n + ")" : ""));
-    }));
+    tabbar.hidden = tab === "home";
+    fill(tabbar, homeBtn(goTab("home")));
+  }
+
+  function buildHome() {
+    const box = h("div");
+    fill(content, h("h1", null, "Family Chores 🏡"), h("p", { class: "muted" }, "What do you want to do?"), box);
+    drawList = () => {
+      const badges = { approve: pendingCount(), msgs: unreadAll() };
+      fill(box, tileGrid(tabs.map(([key, label, emoji, color]) =>
+        ({ label, emoji, color, badge: badges[key] || 0, go: goTab(key) }))));
+    };
   }
 
   function refresh() { if (drawList) drawList(); drawTabbar(); }
 
   function build() {
     drawList = null;
-    if (tab === "approve") buildApprove();
+    if (tab === "home") buildHome();
+    else if (tab === "approve") buildApprove();
     else if (tab === "routine") buildRoutine();
     else if (tab === "chores") buildChores();
     else if (tab === "msgs") buildMessages();
