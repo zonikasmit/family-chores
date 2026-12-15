@@ -857,7 +857,7 @@ function parentHome(fid) {
 
   /* --- Chores view: one column per kid, with today's chores and rotating job --- */
   function buildChoresView() {
-    const cols = h("div", { class: "cols" });
+    const cols = h("div", { class: "cols nostrike" });
     fill(content, h("h1", null, "Chores today 🧹"), cols);
     const ICON = { pending: "⏳", approved: "✅", granted: "🎉" };
     drawList = () => {
@@ -893,7 +893,7 @@ function parentHome(fid) {
               .sort((a, b) => msgMs(a) - msgMs(b));
             if (!logs.length) parts.push(h("div", { class: "step" }, h("span", null, "⬜"), h("span", { class: "t" }, "Not done yet")));
             logs.forEach((l) => parts.push(h("div", { class: "step" + (l.status === "rated" ? " done" : "") },
-              h("span", null, l.status === "rated" ? "✅" : "⏳"),
+              l.status === "rated" ? null : h("span", null, "⏳"),
               h("span", { class: "t" }, fmtTime(msgMs(l)) + (l.status === "rated" ? " · " + l.percent + "%" : " · waiting")))));
           });
         }

@@ -181,3 +181,4 @@ label { display: block; font-weight: 600; font-size: .9rem; }
 .step { gap: 5px; font-size: .82rem; line-height: 1.25; overflow-wrap: anywhere; }
 .col .blk { font-size: .7rem; }
 .c-slate { background: linear-gradient(135deg, #64748b, #334155); }
+.nostrike .step.done .t { text-decoration: none; opacity: 1; }
