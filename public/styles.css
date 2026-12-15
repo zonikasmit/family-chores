@@ -165,3 +165,12 @@ label { display: block; font-weight: 600; font-size: .9rem; }
 .check { display: flex; align-items: center; gap: 8px; font-weight: 500; margin: 6px 0 12px; }
 .check input { width: 22px; height: 22px; margin: 0; }
 .holiday { background: #fef9c3; color: #854d0e; font-weight: 600; text-align: center; }
+
+.c-amber { background: linear-gradient(135deg, #f59e0b, #b45309); }
+.cols { display: flex; gap: 10px; overflow-x: auto; align-items: flex-start; margin-top: 8px; }
+.col { flex: 1 0 150px; background: #fff; border-radius: 14px; padding: 10px 12px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.col h2 { margin: 0 0 2px; }
+.col .blk { font-size: .8rem; font-weight: 700; color: #6b7280; margin: 12px 0 4px; text-transform: uppercase; }
+.step { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; border-bottom: 1px solid #f1f5f9; font-size: .95rem; }
+.step.done { color: #166534; }
+.step.done .t { text-decoration: line-through; opacity: .7; }

@@ -736,7 +736,7 @@ function parentHome(fid) {
   let tab = "home";
   let openKid = null;
   let drawList = null;
-  const tabs = [["approve", "Approve", "✅", "c-green"], ["routine", "Routine", "🌅", "c-orange"], ["chores", "Chores", "🧹", "c-purple"],
+  const tabs = [["approve", "Approve", "✅", "c-green"], ["routineview", "Routine", "📋", "c-orange"], ["routine", "Routine Setup", "⚙️", "c-amber"], ["chores", "Chores", "🧹", "c-purple"],
     ["msgs", "Messages", "💬", "c-blue"], ["kids", "Kids", "🧒", "c-pink"], ["family", "Family", "🏠", "c-teal"]];
   const content = h("div");
   const tabbar = h("nav", { class: "tabs" });
@@ -771,6 +771,7 @@ function parentHome(fid) {
     drawList = null;
     if (tab === "home") buildHome();
     else if (tab === "approve") buildApprove();
+    else if (tab === "routineview") buildRoutineView();
     else if (tab === "routine") buildRoutine();
     else if (tab === "chores") buildChores();
     else if (tab === "msgs") buildMessages();
@@ -853,7 +854,40 @@ function parentHome(fid) {
     } catch (e) { toast(friendlyError(e)); }
   }
 
-  /* --- Routine tab --- */
+  /* --- Routine view: one column per kid, ticked off as they finish --- */
+  function buildRoutineView() {
+    const cols = h("div", { class: "cols" });
+    const banner = h("div");
+    fill(content, h("h1", null, "Routine today 📋"), banner, cols);
+    drawList = () => {
+      const onHol = isHoliday(D.holiday, S.day);
+      fill(banner, onHol ? h("div", { class: "card holiday" }, "🏖️ Holiday mode is on: skipped steps are hidden.") : null);
+      const wd = new Date().getDay();
+      const done = {};
+      D.rlogs.forEach((l) => { done[l.kidId + "_" + l.routineId] = true; });
+      if (!D.kids.length) { fill(cols, h("p", { class: "muted" }, "Add a kid first (Kids tab).")); return; }
+      fill(cols, D.kids.map((k) => {
+        const todays = D.routines.filter((r) => r.kidId === k.id && (r.days || ALL_DAYS).indexOf(wd) >= 0 && !(onHol && r.skipHol));
+        const n = todays.filter((r) => done[k.id + "_" + r.id]).length;
+        const parts = [h("h2", null, k.name), h("div", { class: "muted small" }, n + "/" + todays.length + " done")];
+        BLOCKS.forEach(([key, label, icon]) => {
+          const items = todays.filter((r) => r.block === key)
+            .sort((a, b) => (a.order || 0) - (b.order || 0) || a.title.localeCompare(b.title));
+          if (!items.length) return;
+          parts.push(h("div", { class: "blk" }, icon + " " + label));
+          items.forEach((r) => {
+            const on = !!done[k.id + "_" + r.id];
+            parts.push(h("div", { class: "step" + (on ? " done" : "") },
+              h("span", null, on ? "✅" : "⬜"), h("span", { class: "t" }, r.title)));
+          });
+        });
+        if (!todays.length) parts.push(h("p", { class: "muted small" }, "No steps today."));
+        return h("div", { class: "col" }, parts);
+      }));
+    };
+  }
+
+  /* --- Routine setup tab --- */
   function buildRoutine() {
     const title = h("input", { type: "text", placeholder: "e.g. Brush teeth" });
     const kidSel = h("select");
@@ -944,7 +978,7 @@ function parentHome(fid) {
     };
 
     fill(content,
-      h("h1", null, "Routine"),
+      h("h1", null, "Routine setup"),
       holBox,
       h("div", { class: "card" },
         h("label", null, "Step"), title,
