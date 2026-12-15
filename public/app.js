@@ -539,6 +539,38 @@ function parentHome(fid) {
     const days = h("div", { class: "days" }, ALL_DAYS.map((d) => h("label", null, dayBoxes[d], DAY_NAMES[d])));
     const msg = h("p", { class: "error" });
     const list = h("div");
+    let editingId = null;
+
+    const editCard = (r) => {
+      const t = h("input", { type: "text", value: r.title });
+      const k = h("select", null, D.kids.map((x) => h("option", { value: x.id }, x.name)));
+      k.value = r.kidId;
+      const b = h("select", null, BLOCKS.map(([key, l]) => h("option", { value: key }, l)));
+      b.value = r.block;
+      const have = r.days || ALL_DAYS;
+      const boxes = ALL_DAYS.map((d) => h("input", { type: "checkbox", value: String(d), checked: have.indexOf(d) >= 0 }));
+      const err = h("p", { class: "error" });
+      const save = async () => {
+        const title2 = t.value.trim();
+        const chosen = boxes.filter((x) => x.checked).map((x) => Number(x.value));
+        if (!title2) { fill(err, "Give the step a name."); return; }
+        if (!chosen.length) { fill(err, "Pick at least one day."); return; }
+        try {
+          await updateDoc(cdoc(fid, "routines", r.id), { title: title2, kidId: k.value, block: b.value, days: chosen });
+          editingId = null;
+          drawList();
+        } catch (e) { fill(err, friendlyError(e)); }
+      };
+      return h("div", { class: "card" },
+        h("label", null, "Step"), t,
+        h("label", null, "For"), k,
+        h("label", null, "When"), b,
+        h("label", null, "Days"),
+        h("div", { class: "days" }, ALL_DAYS.map((d) => h("label", null, boxes[d], DAY_NAMES[d]))),
+        err,
+        h("button", { class: "green", onclick: save }, "Save"), " ",
+        h("button", { class: "grey", onclick: () => { editingId = null; drawList(); } }, "Cancel"));
+    };
 
     const add = async () => {
       fill(msg, "");
@@ -588,11 +620,13 @@ function parentHome(fid) {
           const n = todays.filter((r) => doneIds[r.id]).length;
           sections.push(h("p", { class: "muted small" }, icon + " " + label + " · today " + n + "/" + todays.length));
           items.forEach((r) => {
+            if (editingId === r.id) { sections.push(editCard(r)); return; }
             const dayText = (r.days || ALL_DAYS).length === 7 ? "Every day" : r.days.map((d) => DAY_NAMES[d]).join(" ");
             sections.push(h("div", { class: "card" }, h("div", { class: "row" },
               h("div", { class: "grow" },
                 h("div", { class: "title" }, (doneIds[r.id] ? "✓ " : "") + r.title),
                 h("div", { class: "muted small" }, dayText)),
+              h("button", { class: "grey small", onclick: () => { editingId = r.id; drawList(); } }, "Edit"),
               h("button", { class: "red small", onclick: () => removeRoutine(r) }, "Delete"))));
           });
         });
