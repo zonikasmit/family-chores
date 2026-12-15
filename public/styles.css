@@ -43,7 +43,7 @@ button.grey { background: #e5e7eb; color: #1f2937; }
 button.small { padding: 8px 12px; min-height: 38px; font-size: .9rem; }
 button:disabled { opacity: .5; }
 
-input[type=text], input[type=email], input[type=password], input[type=number], select {
+input[type=text], input[type=email], input[type=password], input[type=number], input[type=date], select {
   font: inherit;
   width: 100%;
   padding: 12px;
@@ -162,3 +162,6 @@ label { display: block; font-weight: 600; font-size: .9rem; }
 .c-purple { background: linear-gradient(135deg, #a78bfa, #6d28d9); }
 .c-pink { background: linear-gradient(135deg, #f472b6, #be185d); }
 .c-teal { background: linear-gradient(135deg, #2dd4bf, #0f766e); }
+.check { display: flex; align-items: center; gap: 8px; font-weight: 500; margin: 6px 0 12px; }
+.check input { width: 22px; height: 22px; margin: 0; }
+.holiday { background: #fef9c3; color: #854d0e; font-weight: 600; text-align: center; }

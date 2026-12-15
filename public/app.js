@@ -128,6 +128,11 @@ function buildThread(fid, me, kidId, otherName) {
   return { el, update };
 }
 
+/* ---------- holiday mode ---------- */
+
+// holiday = { on: true, until: "YYYY-MM-DD" or "" }. Ends by itself after the "until" date.
+function isHoliday(hol, day) { return !!(hol && hol.on && (!hol.until || day <= hol.until)); }
+
 /* ---------- home screen tiles ---------- */
 
 // items: [{ label, emoji, color, badge, go }]
@@ -326,7 +331,9 @@ function kidHome(fid, kidId) {
     rotList,
     list
   );
-  const routineView = h("div", null, h("h1", null, "My Routine 🌅"), rlist);
+  let holiday = null;
+  const holBar = h("div");
+  const routineView = h("div", null, h("h1", null, "My Routine 🌅"), holBar, rlist);
   const thread = buildThread(fid, "kid", kidId, "your parents");
   const msgView = h("div", null, h("h1", null, "Messages"), thread.el);
   const homeView = h("div");
@@ -390,7 +397,9 @@ function kidHome(fid, kidId) {
 
   const drawRoutine = () => {
     const wd = new Date().getDay();
-    const todays = routines.filter((r) => (r.days || ALL_DAYS).indexOf(wd) >= 0);
+    const onHol = isHoliday(holiday, S.day);
+    fill(holBar, onHol ? h("div", { class: "card holiday" }, "🏖️ Holiday mode: some steps are skipped. Enjoy!") : null);
+    const todays = routines.filter((r) => (r.days || ALL_DAYS).indexOf(wd) >= 0 && !(onHol && r.skipHol));
     const done = {};
     rlogs.forEach((l) => { done[l.routineId] = l; });
     const sections = [];
@@ -481,6 +490,10 @@ function kidHome(fid, kidId) {
     rlogs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     drawRoutine();
   });
+  sub(doc(db, "families", fid), (snap) => {
+    holiday = snap.exists() ? snap.data().holiday || null : null;
+    drawRoutine();
+  });
   sub(col(fid, "rotation"), (snap) => {
     rots = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     drawRot();
@@ -547,7 +560,7 @@ async function ensureFamily(user) {
 }
 
 function parentHome(fid) {
-  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [], rots: [], rotPending: [], rotHist: [] };
+  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [], rots: [], rotPending: [], rotHist: [], holiday: null };
   let tab = "home";
   let openKid = null;
   let drawList = null;
@@ -675,6 +688,35 @@ function parentHome(fid) {
     const msg = h("p", { class: "error" });
     const list = h("div");
     let editingId = null;
+    const skipBox = h("input", { type: "checkbox" });
+    const holBox = h("div", { class: "card" });
+    let holUntil = null;
+
+    const setHoliday = async (hol) => {
+      try { await updateDoc(doc(db, "families", fid), { holiday: hol }); }
+      catch (e) { toast(friendlyError(e)); }
+    };
+    const drawHoliday = () => {
+      const hol = D.holiday || {};
+      if (holUntil === null) holUntil = hol.until || "";
+      const active = isHoliday(hol, S.day);
+      const ended = hol.on && !active;
+      const date = h("input", { type: "date", value: holUntil, onchange: (e) => {
+        holUntil = e.target.value;
+        if (active) setHoliday({ on: true, until: holUntil });
+      } });
+      fill(holBox,
+        h("p", { class: "title" }, "🏖️ Holiday mode"),
+        h("p", { class: "muted small" }, active
+          ? "ON" + (hol.until ? " until " + hol.until : "") + ". Steps marked \"skip on holiday\" are hidden from the kids."
+          : ended ? "Ended on " + hol.until + ". Turn it on again for the next holiday."
+          : "Off. Turn it on to hide the steps marked \"skip on holiday\"."),
+        h("label", null, "Last day of holiday (optional, it switches off by itself after this day)"), date,
+        active
+          ? h("button", { class: "grey", onclick: () => { holUntil = ""; setHoliday({ on: false, until: "" }); } }, "Turn holiday mode off")
+          : h("button", { class: "green", onclick: () => setHoliday({ on: true, until: holUntil }) }, "Turn holiday mode on"));
+    };
+
 
     const editCard = (r) => {
       const t = h("input", { type: "text", value: r.title });
@@ -684,6 +726,7 @@ function parentHome(fid) {
       b.value = r.block;
       const have = r.days || ALL_DAYS;
       const boxes = ALL_DAYS.map((d) => h("input", { type: "checkbox", value: String(d), checked: have.indexOf(d) >= 0 }));
+      const skip = h("input", { type: "checkbox", checked: !!r.skipHol });
       const err = h("p", { class: "error" });
       const save = async () => {
         const title2 = t.value.trim();
@@ -691,7 +734,7 @@ function parentHome(fid) {
         if (!title2) { fill(err, "Give the step a name."); return; }
         if (!chosen.length) { fill(err, "Pick at least one day."); return; }
         try {
-          await updateDoc(cdoc(fid, "routines", r.id), { title: title2, kidId: k.value, block: b.value, days: chosen });
+          await updateDoc(cdoc(fid, "routines", r.id), { title: title2, kidId: k.value, block: b.value, days: chosen, skipHol: skip.checked });
           editingId = null;
           drawList();
         } catch (e) { fill(err, friendlyError(e)); }
@@ -702,6 +745,7 @@ function parentHome(fid) {
         h("label", null, "When"), b,
         h("label", null, "Days"),
         h("div", { class: "days" }, ALL_DAYS.map((d) => h("label", null, boxes[d], DAY_NAMES[d]))),
+        h("label", { class: "check" }, skip, "🏖️ Skip on holiday"),
         err,
         h("button", { class: "green", onclick: save }, "Save"), " ",
         h("button", { class: "grey", onclick: () => { editingId = null; drawList(); } }, "Cancel"));
@@ -717,28 +761,33 @@ function parentHome(fid) {
       try {
         await addDoc(col(fid, "routines"), {
           title: t, kidId: kidSel.value, block: blockSel.value, days: chosen,
-          order: Date.now(), createdAt: serverTimestamp()
+          skipHol: skipBox.checked, order: Date.now(), createdAt: serverTimestamp()
         });
         title.value = "";
+        skipBox.checked = false;
       } catch (e) { fill(msg, friendlyError(e)); }
     };
 
     fill(content,
       h("h1", null, "Routine"),
+      holBox,
       h("div", { class: "card" },
         h("label", null, "Step"), title,
         h("label", null, "For"), kidSel,
         h("label", null, "When"), blockSel,
         h("label", null, "Days"), days,
+        h("label", { class: "check" }, skipBox, "🏖️ Skip on holiday"),
         msg,
         h("button", { onclick: add }, "Add step")),
       list);
 
     drawList = () => {
+      drawHoliday();
       const prev = kidSel.value;
       fill(kidSel, D.kids.map((k) => h("option", { value: k.id }, k.name)));
       if (prev && D.kids.some((k) => k.id === prev)) kidSel.value = prev;
 
+      const onHol = isHoliday(D.holiday, S.day);
       const wd = new Date().getDay();
       const sections = [];
       D.kids.forEach((k) => {
@@ -751,7 +800,7 @@ function parentHome(fid) {
           const items = mine.filter((r) => r.block === key)
             .sort((a, b) => (a.order || 0) - (b.order || 0) || a.title.localeCompare(b.title));
           if (!items.length) return;
-          const todays = items.filter((r) => (r.days || ALL_DAYS).indexOf(wd) >= 0);
+          const todays = items.filter((r) => (r.days || ALL_DAYS).indexOf(wd) >= 0 && !(onHol && r.skipHol));
           const n = todays.filter((r) => doneIds[r.id]).length;
           sections.push(h("p", { class: "muted small" }, icon + " " + label + " · today " + n + "/" + todays.length));
           items.forEach((r) => {
@@ -760,7 +809,7 @@ function parentHome(fid) {
             sections.push(h("div", { class: "card" }, h("div", { class: "row" },
               h("div", { class: "grow" },
                 h("div", { class: "title" }, (doneIds[r.id] ? "✓ " : "") + r.title),
-                h("div", { class: "muted small" }, dayText)),
+                h("div", { class: "muted small" }, dayText + (r.skipHol ? " · 🏖️ skipped on holiday" : ""))),
               h("button", { class: "grey small", onclick: () => { editingId = r.id; drawList(); } }, "Edit"),
               h("button", { class: "red small", onclick: () => removeRoutine(r) }, "Delete"))));
           });
@@ -994,6 +1043,10 @@ function parentHome(fid) {
   });
   sub(col(fid, "routines"), (snap) => {
     D.routines = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(doc(db, "families", fid), (snap) => {
+    D.holiday = snap.exists() ? snap.data().holiday || null : null;
     refresh();
   });
   sub(col(fid, "rotation"), (snap) => {
