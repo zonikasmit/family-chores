@@ -85,6 +85,11 @@ function friendlyError(e) {
 /* ---------- messages (shared by kid and parent) ---------- */
 
 function msgMs(m) { const t = m.createdAt; return t && t.toMillis ? t.toMillis() : Date.now(); }
+// Messages only live for one day: anything from before today is hidden everywhere,
+// and deleted for good whenever a parent has the app open (only a parent may delete).
+function startOfToday() { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }
+function isToday(m) { return msgMs(m) >= startOfToday(); }
+
 function readKey(me, kidId) { return "read_" + me + "_" + kidId; }
 function unreadCount(msgs, me, kidId) {
   const last = Number(ls.get(readKey(me, kidId))) || 0;
@@ -205,7 +210,7 @@ function buildThread(fid, me, kidId, otherName) {
     const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
     fill(chat, mine.length ? mine.map((m) => h("div", { class: "bubble " + (m.from === me ? "mine" : "theirs") },
       h("div", null, m.text),
-      h("div", { class: "time" }, fmtTime(msgMs(m))))) : h("p", { class: "muted center" }, "No messages yet. Say hi! 👋"));
+      h("div", { class: "time" }, fmtTime(msgMs(m))))) : h("p", { class: "muted center" }, "No messages today. Say hi! 👋"));
     if (first || nearBottom) chat.scrollTop = chat.scrollHeight;
     first = false;
   };
@@ -670,7 +675,7 @@ function kidHome(fid, kidId) {
   const kidNotify = messageNotifier("kid", () => "your parents");
   sub(query(col(fid, "messages"), where("kidId", "==", kidId)), (snap) => {
     kidNotify(snap);
-    msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data())).filter(isToday);
     thread.update(msgs);
     if (tab === "msgs") markRead(msgs, "kid", kidId);
     drawTabs();
@@ -1234,7 +1239,16 @@ function parentHome(fid) {
   const parentNotify = messageNotifier("parent", (m) => { const k = D.kids.find((x) => x.id === m.kidId); return k ? k.name : "a kid"; });
   sub(col(fid, "messages"), (snap) => {
     parentNotify(snap);
-    D.msgs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    const all = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    D.msgs = all.filter(isToday);
+    const old = all.filter((m) => !isToday(m));
+    if (old.length && !snap.metadata.fromCache) {
+      for (let i = 0; i < old.length; i += 400) {
+        const b = writeBatch(db);
+        old.slice(i, i + 400).forEach((m) => b.delete(cdoc(fid, "messages", m.id)));
+        b.commit().catch(() => {});
+      }
+    }
     refresh();
   });
   sub(query(col(fid, "routineLogs"), where("date", "==", S.day)), (snap) => {
