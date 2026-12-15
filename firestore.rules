@@ -102,6 +102,46 @@ service cloud.firestore {
         allow delete: if isParent(fid) || resource.data.status == 'pending';
       }
 
+      // One-off jobs for a set date, paid in screen time (minutes) or money (cents).
+      // Whoever creates a job, the other side has to accept it before the kid can do it.
+      // Kids can accept or decline a parent's offer and mark an accepted job done;
+      // only the parent can pay it out, which puts it in the wallet.
+      match /jobs/{id} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['kidId', 'title', 'date', 'type', 'amount', 'createdBy', 'status', 'createdAt'])
+          && request.resource.data.status == 'proposed'
+          && request.resource.data.type in ['time', 'money']
+          && request.resource.data.amount is int
+          && request.resource.data.amount > 0
+          && request.resource.data.amount <= 1000000
+          && request.resource.data.title is string
+          && request.resource.data.title.size() > 0
+          && request.resource.data.title.size() <= 60
+          && request.resource.data.date is string
+          && request.resource.data.kidId is string
+          && ((request.resource.data.createdBy == 'parent' && isParent(fid))
+              || request.resource.data.createdBy == 'kid');
+        allow update: if isParent(fid)
+          || (signedIn()
+              && resource.data.createdBy == 'parent'
+              && resource.data.status == 'proposed'
+              && request.resource.data.status in ['accepted', 'declined']
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt']))
+          || (signedIn()
+              && resource.data.status == 'accepted'
+              && request.resource.data.status == 'done'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'doneAt']));
+        allow delete: if isParent(fid)
+          || (signedIn() && resource.data.createdBy == 'kid' && resource.data.status in ['proposed', 'declined']);
+      }
+
+      // Time and money wallets: a list of credits and debits per kid. Only a parent writes.
+      match /wallet/{id} {
+        allow read: if signedIn();
+        allow write: if isParent(fid);
+      }
+
       match /completions/{id} {
         allow read: if signedIn();
 

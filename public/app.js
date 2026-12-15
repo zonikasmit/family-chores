@@ -249,6 +249,67 @@ function stepFields(init) {
   };
 }
 
+/* ---------- one-off jobs and wallets ---------- */
+
+// Money is stored in cents, screen time in minutes. Change the symbol to suit your currency.
+const CURRENCY = "R";
+const fmtMoney = (c) => (c < 0 ? "-" : "") + CURRENCY + (Math.abs(c) / 100).toFixed(2);
+const fmtAmount = (type, a) => (type === "time" ? a + " min" : fmtMoney(a));
+const fmtSigned = (type, a) => (a > 0 ? "+" : "") + fmtAmount(type, a);
+function fmtDay(s) { const d = dayToDate(s); return DAY_NAMES[d.getDay()] + " " + d.getDate() + "/" + (d.getMonth() + 1); }
+function walletTotals(txs, kidId) {
+  const t = { time: 0, money: 0 };
+  txs.filter((x) => x.kidId === kidId).forEach((x) => { t[x.type] = (t[x.type] || 0) + (Number(x.amount) || 0); });
+  return t;
+}
+function parseAmount(type, str) {
+  const v = parseFloat(str);
+  if (!(v > 0)) return 0;
+  return type === "time" ? Math.round(v) : Math.round(v * 100);
+}
+
+// Form for proposing a job. Pass true to include a "For" kid picker (parent side).
+function jobFields(withKid) {
+  const kidSel = withKid ? h("select") : null;
+  const title = h("input", { type: "text", placeholder: "e.g. Wash the car", maxlength: "60" });
+  const date = h("input", { type: "date", value: todayStr() });
+  const type = h("select", null,
+    h("option", { value: "time" }, "⏱ Screen time (minutes)"),
+    h("option", { value: "money" }, "💵 Money"));
+  const amtLabel = h("label", null, "Minutes");
+  const amount = h("input", { type: "number", min: "1", step: "any", placeholder: "e.g. 15" });
+  type.addEventListener("change", () => { fill(amtLabel, type.value === "time" ? "Minutes" : "Amount (" + CURRENCY + ")"); });
+  const err = h("p", { class: "error" });
+  const el = h("div", null,
+    withKid ? [h("label", null, "For"), kidSel] : null,
+    h("label", null, "Job"), title,
+    h("label", null, "Date"), date,
+    h("label", null, "Reward"), type,
+    amtLabel, amount, err);
+  return {
+    el,
+    setKids(kids) {
+      if (!kidSel) return;
+      const prev = kidSel.value;
+      fill(kidSel, kids.map((k) => h("option", { value: k.id }, k.name)));
+      if (prev && kids.some((k) => k.id === prev)) kidSel.value = prev;
+    },
+    read() {
+      fill(err, "");
+      const t = title.value.trim();
+      const amt = parseAmount(type.value, amount.value);
+      if (kidSel && !kidSel.value) { fill(err, "Add a kid first (Kids tab)."); return null; }
+      if (!t) { fill(err, "Give the job a name."); return null; }
+      if (!date.value || date.value < todayStr()) { fill(err, "Pick today or a day in the future."); return null; }
+      if (!amt) { fill(err, "Type how much it is worth."); return null; }
+      const out = { title: t, date: date.value, type: type.value, amount: amt };
+      if (kidSel) out.kidId = kidSel.value;
+      return out;
+    },
+    reset() { title.value = ""; amount.value = ""; }
+  };
+}
+
 /* ---------- holiday mode ---------- */
 
 // holiday = { on: true, until: "YYYY-MM-DD" or "" }. Ends by itself after the "until" date.
@@ -468,6 +529,78 @@ function kidHome(fid, kidId) {
   const homeView = h("div");
   const content = h("div");
   const tabbar = h("nav", { class: "tabs" });
+  let jobs = [];
+  let wallet = [];
+  const jf = jobFields(false);
+  const jobsTop = h("div");
+  const jobsList = h("div");
+  const jobsDoc = (id) => cdoc(fid, "jobs", id);
+  const kidAct = async (j, patch) => {
+    try { await updateDoc(jobsDoc(j.id), patch); } catch (e) { toast(friendlyError(e)); }
+  };
+  const suggestJob = async () => {
+    const v = jf.read();
+    if (!v) return;
+    try {
+      await addDoc(col(fid, "jobs"), Object.assign({ kidId: kidId, createdBy: "kid", status: "proposed", createdAt: serverTimestamp() }, v));
+      jf.reset();
+      toast("Sent! A parent needs to say yes first.");
+    } catch (e) { toast(friendlyError(e)); }
+  };
+  const jobsView = h("div", null,
+    h("h1", null, "Jobs & Wallet 💰"), jobsTop,
+    h("div", { class: "card" }, h("p", { class: "title" }, "Suggest a job"), jf.el,
+      h("button", { onclick: suggestJob }, "Send to a parent")),
+    jobsList);
+  const jobInfo = (j) => h("div", { class: "muted small" }, fmtDay(j.date) + " · " + fmtAmount(j.type, j.amount));
+  const drawJobs = () => {
+    const t = walletTotals(wallet, kidId);
+    fill(jobsTop, h("div", { class: "wallets" },
+      h("div", { class: "wcard" }, h("div", { class: "small" }, "⏱ Time wallet"), h("div", { class: "wnum" }, t.time + " min")),
+      h("div", { class: "wcard" }, h("div", { class: "small" }, "💵 Money wallet"), h("div", { class: "wnum" }, fmtMoney(t.money)))));
+    const by = (f) => jobs.filter(f).sort((a, b) => a.date.localeCompare(b.date));
+    const parts = [];
+    const card = (j, ...right) => h("div", { class: "card" }, h("div", { class: "row" },
+      h("div", { class: "grow" }, h("div", { class: "title" }, j.title), jobInfo(j)), right));
+
+    const offers = by((j) => j.createdBy === "parent" && j.status === "proposed");
+    if (offers.length) parts.push(h("h2", null, "A parent offers you a job"));
+    offers.forEach((j) => parts.push(card(j,
+      h("button", { class: "green small", onclick: () => kidAct(j, { status: "accepted", acceptedAt: serverTimestamp() }) }, "Accept"),
+      h("button", { class: "grey small", onclick: () => kidAct(j, { status: "declined", acceptedAt: serverTimestamp() }) }, "No"))));
+
+    const today = by((j) => j.status === "accepted" && j.date === S.day);
+    if (today.length) parts.push(h("h2", null, "Today's jobs"));
+    today.forEach((j) => parts.push(card(j,
+      h("button", { class: "green", onclick: () => kidAct(j, { status: "done", doneAt: serverTimestamp() }) }, "I did it ✓"))));
+
+    const later = by((j) => j.status === "accepted" && j.date > S.day);
+    if (later.length) parts.push(h("h2", null, "Coming up"));
+    later.forEach((j) => parts.push(card(j, h("span", { class: "pill" }, "Not yet"))));
+
+    const checking = by((j) => j.status === "done");
+    if (checking.length) parts.push(h("h2", null, "Waiting for a parent to check"));
+    checking.forEach((j) => parts.push(card(j, h("span", { class: "pill wait" }, "Checking"))));
+
+    const mine = by((j) => j.createdBy === "kid" && (j.status === "proposed" || j.status === "declined"));
+    if (mine.length) parts.push(h("h2", null, "Your suggestions"));
+    mine.forEach((j) => parts.push(card(j,
+      h("span", { class: "pill " + (j.status === "declined" ? "" : "wait") }, j.status === "declined" ? "Said no" : "Waiting for a parent"),
+      h("button", { class: "grey small", onclick: async () => {
+        try { await deleteDoc(jobsDoc(j.id)); } catch (e) { toast(friendlyError(e)); }
+      } }, j.status === "declined" ? "Remove" : "Cancel"))));
+
+    const txs = wallet.slice().sort((a, b) => msgMs(b) - msgMs(a)).slice(0, 10);
+    if (txs.length) {
+      parts.push(h("h2", null, "Wallet activity"));
+      txs.forEach((x) => parts.push(h("div", { class: "card" }, h("div", { class: "row" },
+        h("div", { class: "grow" }, h("div", { class: "title" }, x.note || "Wallet"), h("div", { class: "muted small" }, fmtTime(msgMs(x)))),
+        h("span", { class: "pill " + (x.amount < 0 ? "wait" : "ok") }, fmtSigned(x.type, x.amount))))));
+    }
+    fill(jobsList, parts);
+    drawTabs();
+  };
+
   const go = (key) => () => { tab = key; showTab(); };
   const drawTabs = () => {
     const n = unreadCount(msgs, "kid", kidId);
@@ -480,6 +613,7 @@ function kidHome(fid, kidId) {
       tileGrid([
         { label: "My Routine", emoji: "🌅", color: "c-orange", go: go("routine") },
         { label: "My Chores", emoji: "✅", color: "c-green", go: go("chores") },
+        { label: "Jobs & Wallet", emoji: "💰", color: "c-gold", badge: jobs.filter((j) => (j.createdBy === "parent" && j.status === "proposed") || (j.status === "accepted" && j.date === S.day)).length, go: go("jobs") },
         { label: "Messages", emoji: "💬", color: "c-blue", badge: n || 0, go: go("msgs") }
       ]));
     tabbar.hidden = tab === "home";
@@ -487,7 +621,7 @@ function kidHome(fid, kidId) {
     setBadge(n);
   };
   const showTab = () => {
-    fill(content, tab === "home" ? homeView : tab === "chores" ? choresView : tab === "routine" ? routineView : msgView);
+    fill(content, tab === "home" ? homeView : tab === "chores" ? choresView : tab === "routine" ? routineView : tab === "jobs" ? jobsView : msgView);
     if (tab === "msgs") { markRead(msgs, "kid", kidId); thread.update(msgs); }
     drawTabs();
   };
@@ -672,6 +806,14 @@ function kidHome(fid, kidId) {
     rotToday = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     drawRot();
   });
+  sub(query(col(fid, "jobs"), where("kidId", "==", kidId)), (snap) => {
+    jobs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    drawJobs();
+  });
+  sub(query(col(fid, "wallet"), where("kidId", "==", kidId)), (snap) => {
+    wallet = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    drawJobs();
+  });
   const kidNotify = messageNotifier("kid", () => "your parents");
   sub(query(col(fid, "messages"), where("kidId", "==", kidId)), (snap) => {
     kidNotify(snap);
@@ -732,11 +874,11 @@ async function ensureFamily(user) {
 }
 
 function parentHome(fid) {
-  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [], rots: [], rotPending: [], rotHist: [], holiday: null, compsToday: [] };
+  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [], rots: [], rotPending: [], rotHist: [], holiday: null, compsToday: [], jobs: [], wallet: [] };
   let tab = "home";
   let openKid = null;
   let drawList = null;
-  const tabs = [["approve", "Approve", "✅", "c-green"], ["routineview", "Routine", "📋", "c-orange"], ["routine", "Routine Setup", "⚙️", "c-amber"], ["choresview", "Chores", "🧹", "c-purple"], ["chores", "Chores Setup", "🛠️", "c-slate"],
+  const tabs = [["approve", "Approve", "✅", "c-green"], ["routineview", "Routine", "📋", "c-orange"], ["routine", "Routine Setup", "⚙️", "c-amber"], ["jobs", "Jobs & Wallets", "💰", "c-gold"], ["choresview", "Chores", "🧹", "c-purple"], ["chores", "Chores Setup", "🛠️", "c-slate"],
     ["msgs", "Messages", "💬", "c-blue"], ["kids", "Kids", "🧒", "c-pink"], ["family", "Family", "🏠", "c-teal"]];
   const content = h("div");
   const tabbar = h("nav", { class: "tabs" });
@@ -744,6 +886,7 @@ function parentHome(fid) {
   const kidName = (id) => { const k = D.kids.find((x) => x.id === id); return k ? k.name : "?"; };
   const pendingCount = () => D.comps.filter((c) => c.status === "pending").length + D.rotPending.length;
 
+  const jobsWaiting = () => D.jobs.filter((j) => (j.createdBy === "kid" && j.status === "proposed") || j.status === "done").length;
   const unreadAll = () => D.kids.reduce((t, k) => t + unreadCount(D.msgs, "parent", k.id), 0);
   const goTab = (key) => () => { tab = key; openKid = null; build(); };
 
@@ -758,7 +901,7 @@ function parentHome(fid) {
     const promptBox = h("div");
     fill(content, h("h1", null, "Family Chores 🏡"), h("p", { class: "muted" }, "What do you want to do?"), promptBox, box);
     drawList = () => {
-      const badges = { approve: pendingCount(), msgs: unreadAll() };
+      const badges = { approve: pendingCount(), msgs: unreadAll(), jobs: jobsWaiting() };
       fill(promptBox, notifyPrompt(drawList));
       fill(box, tileGrid(tabs.map(([key, label, emoji, color]) =>
         ({ label, emoji, color, badge: badges[key] || 0, go: goTab(key) }))));
@@ -773,6 +916,7 @@ function parentHome(fid) {
     else if (tab === "approve") buildApprove();
     else if (tab === "routineview") buildRoutineView();
     else if (tab === "routine") buildRoutine();
+    else if (tab === "jobs") buildJobs();
     else if (tab === "choresview") buildChoresView();
     else if (tab === "chores") buildChores();
     else if (tab === "msgs") buildMessages();
@@ -853,6 +997,129 @@ function parentHome(fid) {
       list.forEach((c) => b.update(cdoc(fid, "completions", c.id), { status: "granted" }));
       await b.commit();
     } catch (e) { toast(friendlyError(e)); }
+  }
+
+  /* --- Jobs & wallets --- */
+  function buildJobs() {
+    const jf = jobFields(true);
+    const walletBox = h("div");
+    const listBox = h("div");
+    const adjKid = h("select");
+    const adjDir = h("select", null,
+      h("option", { value: "out" }, "Take out (spent, paid out, or added in Family Link)"),
+      h("option", { value: "in" }, "Add (bonus or correction)"));
+    const adjType = h("select", null, h("option", { value: "time" }, "⏱ Time (minutes)"), h("option", { value: "money" }, "💵 Money"));
+    const adjAmt = h("input", { type: "number", min: "0", step: "any", placeholder: "Amount" });
+    const adjNote = h("input", { type: "text", placeholder: "Note, e.g. Added to Family Link", maxlength: "60" });
+    const adjErr = h("p", { class: "error" });
+    const act = async (fn) => { try { await fn(); } catch (e) { toast(friendlyError(e)); } };
+    const jref = (j) => cdoc(fid, "jobs", j.id);
+
+    const send = () => act(async () => {
+      const v = jf.read();
+      if (!v) return;
+      await addDoc(col(fid, "jobs"), Object.assign({ createdBy: "parent", status: "proposed", createdAt: serverTimestamp() }, v));
+      jf.reset();
+      toast("Sent. " + kidName(v.kidId) + " needs to accept it.");
+    });
+    const adjust = () => act(async () => {
+      fill(adjErr, "");
+      const amt = parseAmount(adjType.value, adjAmt.value);
+      if (!adjKid.value) { fill(adjErr, "Add a kid first (Kids tab)."); return; }
+      if (!amt) { fill(adjErr, "Type an amount."); return; }
+      const note = adjNote.value.trim() || (adjDir.value === "out" ? "Taken out" : "Added");
+      await addDoc(col(fid, "wallet"), {
+        kidId: adjKid.value, type: adjType.value, amount: adjDir.value === "out" ? -amt : amt,
+        note: note, createdAt: serverTimestamp()
+      });
+      adjAmt.value = ""; adjNote.value = "";
+    });
+    const approvePay = (j) => act(async () => {
+      const b = writeBatch(db);
+      b.update(jref(j), { status: "paid", paidAt: serverTimestamp() });
+      b.set(cdoc(fid, "wallet", "job_" + j.id), {
+        kidId: j.kidId, type: j.type, amount: j.amount, jobId: j.id, note: j.title, createdAt: serverTimestamp()
+      });
+      await b.commit();
+    });
+
+    fill(content,
+      h("h1", null, "Jobs & Wallets 💰"),
+      walletBox,
+      h("div", { class: "card" },
+        h("p", { class: "title" }, "Offer a job"),
+        h("p", { class: "muted small" }, "The kid has to accept it before they can do it."),
+        jf.el, h("button", { onclick: send }, "Send to kid")),
+      listBox,
+      h("div", { class: "card" },
+        h("p", { class: "title" }, "Change a wallet"),
+        h("label", null, "Kid"), adjKid, h("label", null, "What"), adjDir,
+        h("label", null, "Type"), adjType, h("label", null, "Amount"), adjAmt,
+        h("label", null, "Note"), adjNote, adjErr,
+        h("button", { onclick: adjust }, "Save")));
+
+    drawList = () => {
+      jf.setKids(D.kids);
+      const prev = adjKid.value;
+      fill(adjKid, D.kids.map((k) => h("option", { value: k.id }, k.name)));
+      if (prev && D.kids.some((k) => k.id === prev)) adjKid.value = prev;
+
+      fill(walletBox, D.kids.map((k) => {
+        const t = walletTotals(D.wallet, k.id);
+        return h("div", { class: "card" },
+          h("div", { class: "title" }, k.name + "'s wallet"),
+          h("div", { class: "wallets" },
+            h("div", { class: "wcard" }, h("div", { class: "small" }, "⏱ Time"), h("div", { class: "wnum" }, t.time + " min")),
+            h("div", { class: "wcard" }, h("div", { class: "small" }, "💵 Money"), h("div", { class: "wnum" }, fmtMoney(t.money)))));
+      }));
+
+      const by = (f) => D.jobs.filter(f).sort((a, b) => a.date.localeCompare(b.date));
+      const info = (j) => h("div", { class: "muted small" }, kidName(j.kidId) + " · " + fmtDay(j.date) + " · " + fmtAmount(j.type, j.amount));
+      const card = (j, ...right) => h("div", { class: "card" }, h("div", { class: "row" },
+        h("div", { class: "grow" }, h("div", { class: "title" }, j.title), info(j)), right));
+      const parts = [];
+
+      const asked = by((j) => j.createdBy === "kid" && j.status === "proposed");
+      if (asked.length) parts.push(h("h2", null, "Kids suggest these jobs"));
+      asked.forEach((j) => parts.push(card(j,
+        h("button", { class: "green small", onclick: () => act(() => updateDoc(jref(j), { status: "accepted", acceptedAt: serverTimestamp() })) }, "Accept"),
+        h("button", { class: "grey small", onclick: () => act(() => updateDoc(jref(j), { status: "declined" })) }, "No"))));
+
+      const done = by((j) => j.status === "done");
+      if (done.length) parts.push(h("h2", null, "Done: check and pay"));
+      done.forEach((j) => parts.push(card(j,
+        h("button", { class: "green small", onclick: () => approvePay(j) }, "Pay " + fmtAmount(j.type, j.amount)),
+        h("button", { class: "grey small", onclick: () => act(() => updateDoc(jref(j), { status: "accepted" })) }, "Not done"))));
+
+      const offered = by((j) => j.createdBy === "parent" && j.status === "proposed");
+      if (offered.length) parts.push(h("h2", null, "Waiting for the kid to accept"));
+      offered.forEach((j) => parts.push(card(j,
+        h("span", { class: "pill wait" }, "Offered"),
+        h("button", { class: "grey small", onclick: () => act(() => deleteDoc(jref(j))) }, "Cancel"))));
+
+      const accepted = by((j) => j.status === "accepted");
+      if (accepted.length) parts.push(h("h2", null, "Accepted"));
+      accepted.forEach((j) => parts.push(card(j,
+        h("span", { class: "pill " + (j.date < S.day ? "" : "ok") }, j.date === S.day ? "Today" : j.date < S.day ? "Missed" : "Coming up"),
+        h("button", { class: "grey small", onclick: () => act(() => deleteDoc(jref(j))) }, "✕"))));
+
+      const declined = by((j) => j.status === "declined");
+      if (declined.length) parts.push(h("h2", null, "Said no"));
+      declined.forEach((j) => parts.push(card(j,
+        h("button", { class: "grey small", onclick: () => act(() => deleteDoc(jref(j))) }, "Remove"))));
+
+      const txs = D.wallet.slice().sort((a, b) => msgMs(b) - msgMs(a)).slice(0, 15);
+      if (txs.length) parts.push(h("h2", null, "Wallet activity"));
+      txs.forEach((x) => parts.push(h("div", { class: "card" }, h("div", { class: "row" },
+        h("div", { class: "grow" },
+          h("div", { class: "title" }, kidName(x.kidId) + ": " + (x.note || "Wallet")),
+          h("div", { class: "muted small" }, fmtTime(msgMs(x)))),
+        h("span", { class: "pill " + (x.amount < 0 ? "wait" : "ok") }, fmtSigned(x.type, x.amount)),
+        h("button", { class: "grey small", onclick: () => {
+          if (confirm("Delete this wallet entry?")) act(() => deleteDoc(cdoc(fid, "wallet", x.id)));
+        } }, "✕")))));
+      fill(listBox, parts);
+    };
   }
 
   /* --- Chores view: one column per kid, with today's chores and rotating job --- */
@@ -1300,6 +1567,14 @@ function parentHome(fid) {
   });
   sub(col(fid, "routines"), (snap) => {
     D.routines = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(query(col(fid, "jobs"), orderBy("date", "desc"), limit(300)), (snap) => {
+    D.jobs = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(col(fid, "wallet"), (snap) => {
+    D.wallet = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     refresh();
   });
   sub(query(col(fid, "completions"), where("date", "==", S.day)), (snap) => {

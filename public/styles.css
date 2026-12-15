@@ -182,3 +182,8 @@ label { display: block; font-weight: 600; font-size: .9rem; }
 .col .blk { font-size: .7rem; }
 .c-slate { background: linear-gradient(135deg, #64748b, #334155); }
 .nostrike .step.done .t { text-decoration: none; opacity: 1; }
+
+.c-gold { background: linear-gradient(135deg, #eab308, #a16207); }
+.wallets { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }
+.wcard { background: #eff6ff; border-radius: 12px; padding: 10px; text-align: center; }
+.wnum { font-size: 1.4rem; font-weight: 700; color: #1e3a8a; }
