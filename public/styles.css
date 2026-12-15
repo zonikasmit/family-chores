@@ -174,3 +174,9 @@ label { display: block; font-weight: 600; font-size: .9rem; }
 .step { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; border-bottom: 1px solid #f1f5f9; font-size: .95rem; }
 .step.done { color: #166534; }
 .step.done .t { text-decoration: line-through; opacity: .7; }
+
+/* Routine view: exactly three kids fit across; more scroll sideways. */
+.col { flex: 0 0 calc((100% - 20px) / 3); min-width: 0; padding: 8px 8px; }
+.col h2 { font-size: 1rem; overflow-wrap: anywhere; }
+.step { gap: 5px; font-size: .82rem; line-height: 1.25; overflow-wrap: anywhere; }
+.col .blk { font-size: .7rem; }
