@@ -324,9 +324,9 @@ function kidHome(fid, kidId) {
     ),
     summary,
     rotList,
-    rlist,
     list
   );
+  const routineView = h("div", null, h("h1", null, "My Routine 🌅"), rlist);
   const thread = buildThread(fid, "kid", kidId, "your parents");
   const msgView = h("div", null, h("h1", null, "Messages"), thread.el);
   const homeView = h("div");
@@ -341,6 +341,7 @@ function kidHome(fid, kidId) {
         h("button", { class: "grey small", onclick: () => { if (confirm("Switch to a different kid on this phone?")) resetDevice(); } }, "Not me")),
       h("p", { class: "muted" }, "What do you want to do?"),
       tileGrid([
+        { label: "My Routine", emoji: "🌅", color: "c-orange", go: go("routine") },
         { label: "My Chores", emoji: "✅", color: "c-green", go: go("chores") },
         { label: "Messages", emoji: "💬", color: "c-blue", badge: n || 0, go: go("msgs") }
       ]));
@@ -348,7 +349,7 @@ function kidHome(fid, kidId) {
     fill(tabbar, homeBtn(go("home")));
   };
   const showTab = () => {
-    fill(content, tab === "home" ? homeView : tab === "chores" ? choresView : msgView);
+    fill(content, tab === "home" ? homeView : tab === "chores" ? choresView : tab === "routine" ? routineView : msgView);
     if (tab === "msgs") { markRead(msgs, "kid", kidId); thread.update(msgs); }
     drawTabs();
   };
