@@ -732,11 +732,11 @@ async function ensureFamily(user) {
 }
 
 function parentHome(fid) {
-  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [], rots: [], rotPending: [], rotHist: [], holiday: null };
+  const D = { kids: [], chores: [], comps: [], routines: [], rlogs: [], msgs: [], rots: [], rotPending: [], rotHist: [], holiday: null, compsToday: [] };
   let tab = "home";
   let openKid = null;
   let drawList = null;
-  const tabs = [["approve", "Approve", "✅", "c-green"], ["routineview", "Routine", "📋", "c-orange"], ["routine", "Routine Setup", "⚙️", "c-amber"], ["chores", "Chores", "🧹", "c-purple"],
+  const tabs = [["approve", "Approve", "✅", "c-green"], ["routineview", "Routine", "📋", "c-orange"], ["routine", "Routine Setup", "⚙️", "c-amber"], ["choresview", "Chores", "🧹", "c-purple"], ["chores", "Chores Setup", "🛠️", "c-slate"],
     ["msgs", "Messages", "💬", "c-blue"], ["kids", "Kids", "🧒", "c-pink"], ["family", "Family", "🏠", "c-teal"]];
   const content = h("div");
   const tabbar = h("nav", { class: "tabs" });
@@ -773,6 +773,7 @@ function parentHome(fid) {
     else if (tab === "approve") buildApprove();
     else if (tab === "routineview") buildRoutineView();
     else if (tab === "routine") buildRoutine();
+    else if (tab === "choresview") buildChoresView();
     else if (tab === "chores") buildChores();
     else if (tab === "msgs") buildMessages();
     else if (tab === "kids") buildKids();
@@ -852,6 +853,53 @@ function parentHome(fid) {
       list.forEach((c) => b.update(cdoc(fid, "completions", c.id), { status: "granted" }));
       await b.commit();
     } catch (e) { toast(friendlyError(e)); }
+  }
+
+  /* --- Chores view: one column per kid, with today's chores and rotating job --- */
+  function buildChoresView() {
+    const cols = h("div", { class: "cols" });
+    fill(content, h("h1", null, "Chores today 🧹"), cols);
+    const ICON = { pending: "⏳", approved: "✅", granted: "🎉" };
+    drawList = () => {
+      if (!D.kids.length) { fill(cols, h("p", { class: "muted" }, "Add a kid first (Kids tab).")); return; }
+      const wd = new Date().getDay();
+      const week = mondayOf(S.day);
+      const assign = effectiveAssign(D.rots, week).assign;
+      fill(cols, D.kids.map((k) => {
+        const parts = [h("h2", null, k.name)];
+        const byChore = {};
+        D.compsToday.filter((c) => c.kidId === k.id).forEach((c) => { byChore[c.choreId] = c; });
+        const todays = D.chores.filter((c) => c.kidId === k.id && (c.days || ALL_DAYS).indexOf(wd) >= 0)
+          .sort((a, b) => a.title.localeCompare(b.title));
+        const earned = D.compsToday.filter((c) => c.kidId === k.id && (c.status === "approved" || c.status === "granted"))
+          .reduce((n, c) => n + (Number(c.minutes) || 0), 0);
+        parts.push(h("div", { class: "muted small" }, earned + " min earned"));
+
+        parts.push(h("div", { class: "blk" }, "Chores"));
+        if (!todays.length) parts.push(h("p", { class: "muted small" }, "None today."));
+        todays.forEach((c) => {
+          const comp = byChore[c.id];
+          parts.push(h("div", { class: "step" + (comp && comp.status !== "pending" ? " done" : "") },
+            h("span", null, comp ? ICON[comp.status] || "✅" : "⬜"),
+            h("span", { class: "t" }, c.title + " (+" + c.minutes + ")")));
+        });
+
+        const jobs = ROT.filter((r) => assign[r.id] === k.id);
+        if (jobs.length) {
+          parts.push(h("div", { class: "blk" }, "⭐ Weekly job"));
+          jobs.forEach((j) => {
+            parts.push(h("div", { class: "title small" }, j.name));
+            const logs = D.rotHist.filter((l) => l.kidId === k.id && l.chore === j.id && l.date === S.day)
+              .sort((a, b) => msgMs(a) - msgMs(b));
+            if (!logs.length) parts.push(h("div", { class: "step" }, h("span", null, "⬜"), h("span", { class: "t" }, "Not done yet")));
+            logs.forEach((l) => parts.push(h("div", { class: "step" + (l.status === "rated" ? " done" : "") },
+              h("span", null, l.status === "rated" ? "✅" : "⏳"),
+              h("span", { class: "t" }, fmtTime(msgMs(l)) + (l.status === "rated" ? " · " + l.percent + "%" : " · waiting")))));
+          });
+        }
+        return h("div", { class: "col" }, parts);
+      }));
+    };
   }
 
   /* --- Routine view: one column per kid, ticked off as they finish --- */
@@ -1115,7 +1163,7 @@ function parentHome(fid) {
     };
 
     fill(content,
-      h("h1", null, "Chores"),
+      h("h1", null, "Chores setup"),
       rotBox,
       h("div", { class: "card" },
         h("label", null, "Chore"), title,
@@ -1252,6 +1300,10 @@ function parentHome(fid) {
   });
   sub(col(fid, "routines"), (snap) => {
     D.routines = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(query(col(fid, "completions"), where("date", "==", S.day)), (snap) => {
+    D.compsToday = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
     refresh();
   });
   sub(doc(db, "families", fid), (snap) => {

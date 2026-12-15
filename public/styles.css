@@ -180,3 +180,4 @@ label { display: block; font-weight: 600; font-size: .9rem; }
 .col h2 { font-size: 1rem; overflow-wrap: anywhere; }
 .step { gap: 5px; font-size: .82rem; line-height: 1.25; overflow-wrap: anywhere; }
 .col .blk { font-size: .7rem; }
+.c-slate { background: linear-gradient(135deg, #64748b, #334155); }
