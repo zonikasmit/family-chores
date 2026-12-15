@@ -1,0 +1,557 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {
+  getAuth, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword,
+  createUserWithEmailAndPassword, signOut
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {
+  getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, collection,
+  query, where, onSnapshot, serverTimestamp, writeBatch
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { firebaseConfig } from "./firebase-config.js";
+
+/* ---------- small helpers ---------- */
+
+const app = document.getElementById("app");
+const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
+
+const ls = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
+  del(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } }
+};
+
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  const p = props || {};
+  Object.keys(p).forEach((k) => {
+    const v = p[k];
+    if (k === "class") el.className = v;
+    else if (k.indexOf("on") === 0 && typeof v === "function") el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, "");
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  });
+  kids.flat(Infinity).forEach((kid) => {
+    if (kid == null || kid === false) return;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  });
+  return el;
+}
+
+function fill(el, ...nodes) {
+  el.textContent = "";
+  nodes.flat(Infinity).forEach((n) => { if (n != null && n !== false) el.append(n); });
+}
+
+function show(...nodes) { fill(app, ...nodes); }
+
+let toastTimer = null;
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 3500);
+}
+
+function todayStr() {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 characters, no look-alikes
+function makeCode() {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  let s = "";
+  bytes.forEach((b) => { s += CODE_CHARS[b % 32]; });
+  return s;
+}
+function normCode(s) { return String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+function fmtCode(s) { return s.replace(/(.{4})(?=.)/g, "$1-"); }
+
+function friendlyError(e) {
+  const c = (e && e.code) || "";
+  if (c.indexOf("auth/invalid-credential") >= 0 || c.indexOf("auth/wrong-password") >= 0 || c.indexOf("auth/user-not-found") >= 0) return "Wrong email or password.";
+  if (c.indexOf("auth/email-already-in-use") >= 0) return "That email already has an account. Use Sign in.";
+  if (c.indexOf("auth/weak-password") >= 0) return "Password needs at least 6 characters.";
+  if (c.indexOf("auth/invalid-email") >= 0) return "That email doesn't look right.";
+  if (c.indexOf("auth/operation-not-allowed") >= 0) return "That sign-in method isn't switched on in Firebase yet (see README step 2).";
+  if (c.indexOf("permission-denied") >= 0) return "Not allowed. Check the Firestore rules were published (README step 4).";
+  return (e && e.message) || "Something went wrong.";
+}
+
+/* ---------- state ---------- */
+
+const configMissing = String(firebaseConfig.apiKey || "").indexOf("PASTE") === 0;
+let auth = null;
+let db = null;
+const S = { user: null, authReady: false, token: 0, day: todayStr(), signingIn: false };
+let unsubs = [];
+
+function clearSubs() { unsubs.forEach((u) => { try { u(); } catch (e) { /* ignore */ } }); unsubs = []; }
+function sub(q, cb) {
+  unsubs.push(onSnapshot(q, cb, (err) => toast("Sync problem: " + friendlyError(err))));
+}
+function col(fid, name) { return collection(db, "families", fid, name); }
+function cdoc(fid, name, id) { return doc(db, "families", fid, name, id); }
+
+/* ---------- routing ---------- */
+
+function render() {
+  clearSubs();
+  S.day = todayStr();
+  const token = ++S.token;
+  if (configMissing) return showConfigHelp();
+  if (!S.authReady) return show(h("p", { class: "muted center" }, "Loading…"));
+  const role = ls.get("role");
+  let p;
+  if (role === "kid") p = kidFlow(token);
+  else if (role === "parent") p = parentFlow(token);
+  else p = homeScreen();
+  if (p && p.catch) p.catch((e) => { if (token === S.token) showError(e); });
+}
+
+function showError(e) {
+  show(
+    h("h1", null, "Oops"),
+    h("p", { class: "error" }, friendlyError(e)),
+    h("button", { onclick: render }, "Try again"),
+    " ",
+    h("button", { class: "grey", onclick: () => { ls.del("role"); render(); } }, "Start over")
+  );
+}
+
+function showConfigHelp() {
+  show(
+    h("h1", null, "Almost there"),
+    h("div", { class: "card" },
+      h("p", null, "This app isn't connected to Firebase yet."),
+      h("p", { class: "muted" }, "Open public/firebase-config.js and paste in your Firebase web app settings (README step 5), then redeploy.")
+    )
+  );
+}
+
+function homeScreen() {
+  show(
+    h("h1", { class: "center" }, "Family Chores"),
+    h("p", { class: "muted center" }, "Who is using this phone?"),
+    h("button", { class: "big", onclick: chooseKid }, "I'm a kid"),
+    h("button", { class: "big grey", onclick: chooseParent }, "I'm a parent")
+  );
+}
+
+async function chooseKid() {
+  ls.set("role", "kid");
+  try { if (S.user && !S.user.isAnonymous) await signOut(auth); } catch (e) { /* ignore */ }
+  render();
+}
+function chooseParent() { ls.set("role", "parent"); render(); }
+
+function resetDevice() {
+  ls.del("role"); ls.del("familyId"); ls.del("kidId"); ls.del("kidName");
+  render();
+}
+
+/* ---------- KID ---------- */
+
+async function kidFlow(token) {
+  if (!S.user) {
+    if (S.signingIn) return;
+    S.signingIn = true;
+    try { await signInAnonymously(auth); } finally { S.signingIn = false; }
+    return; // onAuthStateChanged will render again
+  }
+  const fid = ls.get("familyId");
+  const kidId = ls.get("kidId");
+  if (!fid) return kidJoin();
+  if (!kidId) return kidPick(fid);
+  return kidHome(fid, kidId);
+}
+
+function kidJoin() {
+  const input = h("input", { type: "text", placeholder: "ABCD-EFGH-JKLM", autocapitalize: "characters", autocomplete: "off" });
+  const msg = h("p", { class: "error" });
+  const go = async () => {
+    const code = normCode(input.value);
+    if (code.length < 8) { fill(msg, "Type the family code from the parent's phone."); return; }
+    fill(msg, "");
+    try {
+      const snap = await getDoc(doc(db, "families", code));
+      if (!snap.exists()) { fill(msg, "No family found with that code."); return; }
+      ls.set("familyId", code);
+      render();
+    } catch (e) { fill(msg, friendlyError(e)); }
+  };
+  show(
+    h("h1", null, "Join your family"),
+    h("p", { class: "muted" }, "Ask a parent for the family code (it's on their phone, Family tab)."),
+    h("label", null, "Family code"), input, msg,
+    h("button", { class: "big", onclick: go }, "Join"),
+    h("p", { class: "center" }, h("button", { class: "grey small", onclick: resetDevice }, "Back"))
+  );
+}
+
+function kidPick(fid) {
+  const list = h("div");
+  show(
+    h("h1", null, "Who are you?"),
+    list,
+    h("p", { class: "center" }, h("button", { class: "grey small", onclick: resetDevice }, "Back"))
+  );
+  sub(col(fid, "kids"), (snap) => {
+    const kids = snap.docs.map((d) => ({ id: d.id, name: d.data().name }));
+    if (!kids.length) { fill(list, h("p", { class: "muted" }, "No kids added yet. A parent needs to add you first.")); return; }
+    fill(list, kids.map((k) => h("button", {
+      class: "big",
+      onclick: () => { ls.set("kidId", k.id); ls.set("kidName", k.name); render(); }
+    }, k.name)));
+  });
+}
+
+function kidHome(fid, kidId) {
+  let chores = [];
+  let comps = [];
+  const name = ls.get("kidName") || "there";
+  const list = h("div");
+  const summary = h("p", { class: "muted" });
+  show(
+    h("div", { class: "topbar" },
+      h("h1", null, "Hi " + name + "!"),
+      h("button", { class: "grey small", onclick: () => { if (confirm("Switch to a different kid on this phone?")) resetDevice(); } }, "Not me")
+    ),
+    summary,
+    list
+  );
+
+  const draw = () => {
+    const wd = new Date().getDay();
+    const todays = chores.filter((c) => (c.days || ALL_DAYS).indexOf(wd) >= 0);
+    const byChore = {};
+    comps.forEach((c) => { byChore[c.choreId] = c; });
+
+    const earned = comps.filter((c) => c.status === "approved" || c.status === "granted")
+      .reduce((n, c) => n + (Number(c.minutes) || 0), 0);
+    fill(summary, earned > 0 ? "Earned today: " + earned + " min 🎉" : todays.length ? "Finish your chores to earn screen time." : "");
+
+    if (!todays.length) { fill(list, h("div", { class: "card center" }, "No chores today. Enjoy! 🎉")); return; }
+
+    fill(list, todays.sort((a, b) => a.title.localeCompare(b.title)).map((c) => {
+      const comp = byChore[c.id];
+      let right;
+      if (!comp) {
+        right = h("button", { class: "green", onclick: () => markDone(c) }, "Done ✓");
+      } else if (comp.status === "pending") {
+        right = [h("span", { class: "pill wait" }, "Waiting for a parent"), " ",
+          h("button", { class: "grey small", onclick: () => undo(comp) }, "Undo")];
+      } else if (comp.status === "approved") {
+        right = h("span", { class: "pill ok" }, "Approved ✓");
+      } else {
+        right = h("span", { class: "pill done" }, "Time added 🎉");
+      }
+      return h("div", { class: "card" },
+        h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title" }, c.title),
+            h("div", { class: "muted small" }, "+" + c.minutes + " min")),
+          h("div", null, right)));
+    }));
+  };
+
+  const markDone = async (c) => {
+    try {
+      await setDoc(cdoc(fid, "completions", S.day + "_" + kidId + "_" + c.id), {
+        choreId: c.id, kidId: kidId, date: S.day, title: c.title,
+        minutes: c.minutes, status: "pending", createdAt: serverTimestamp()
+      });
+    } catch (e) { toast(friendlyError(e)); }
+  };
+  const undo = async (comp) => {
+    try { await deleteDoc(cdoc(fid, "completions", comp.id)); } catch (e) { toast(friendlyError(e)); }
+  };
+
+  sub(query(col(fid, "chores"), where("kidId", "==", kidId)), (snap) => {
+    chores = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    draw();
+  });
+  sub(query(col(fid, "completions"), where("kidId", "==", kidId), where("date", "==", S.day)), (snap) => {
+    comps = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    draw();
+  });
+}
+
+/* ---------- PARENT ---------- */
+
+async function parentFlow(token) {
+  if (!S.user || S.user.isAnonymous) return parentAuth();
+  const fid = await ensureFamily(S.user);
+  if (token !== S.token) return;
+  return parentHome(fid);
+}
+
+function parentAuth() {
+  const email = h("input", { type: "email", placeholder: "you@example.com", autocomplete: "email" });
+  const pass = h("input", { type: "password", placeholder: "Password (6+ characters)", autocomplete: "current-password" });
+  const msg = h("p", { class: "error" });
+  const run = (fn) => async () => {
+    fill(msg, "");
+    try { await fn(auth, email.value.trim(), pass.value); } catch (e) { fill(msg, friendlyError(e)); }
+  };
+  show(
+    h("h1", null, "Parent sign in"),
+    h("p", { class: "muted" }, "First time? Enter an email and password and tap Create account."),
+    h("label", null, "Email"), email,
+    h("label", null, "Password"), pass,
+    msg,
+    h("button", { class: "big", onclick: run(signInWithEmailAndPassword) }, "Sign in"),
+    h("button", { class: "big grey", onclick: run(createUserWithEmailAndPassword) }, "Create account"),
+    h("p", { class: "center" }, h("button", { class: "grey small", onclick: resetDevice }, "Back"))
+  );
+}
+
+async function ensureFamily(user) {
+  const pref = doc(db, "parents", user.uid);
+  const snap = await getDoc(pref);
+  if (snap.exists()) return snap.data().familyId;
+  const fid = makeCode();
+  await setDoc(doc(db, "families", fid), { parentUid: user.uid, createdAt: serverTimestamp() });
+  await setDoc(pref, { familyId: fid });
+  return fid;
+}
+
+function parentHome(fid) {
+  const D = { kids: [], chores: [], comps: [] };
+  let tab = "approve";
+  let drawList = null;
+  const tabs = [["approve", "Approve"], ["chores", "Chores"], ["kids", "Kids"], ["family", "Family"]];
+  const content = h("div");
+  const tabbar = h("nav", { class: "tabs" });
+
+  const kidName = (id) => { const k = D.kids.find((x) => x.id === id); return k ? k.name : "?"; };
+  const pendingCount = () => D.comps.filter((c) => c.status === "pending").length;
+
+  function drawTabbar() {
+    fill(tabbar, tabs.map(([key, label]) => {
+      const n = key === "approve" ? pendingCount() : 0;
+      return h("button", { class: "tab" + (tab === key ? " on" : ""), onclick: () => { tab = key; build(); } },
+        label + (n ? " (" + n + ")" : ""));
+    }));
+  }
+
+  function refresh() { drawTabbar(); if (drawList) drawList(); }
+
+  function build() {
+    drawList = null;
+    if (tab === "approve") buildApprove();
+    else if (tab === "chores") buildChores();
+    else if (tab === "kids") buildKids();
+    else buildFamily();
+    refresh();
+  }
+
+  /* --- Approve tab --- */
+  function buildApprove() {
+    const list = h("div");
+    fill(content, h("h1", null, "To approve"), list);
+    drawList = () => {
+      const sections = [];
+      D.kids.forEach((k) => {
+        const mine = D.comps.filter((c) => c.kidId === k.id);
+        const pending = mine.filter((c) => c.status === "pending");
+        const approved = mine.filter((c) => c.status === "approved");
+        if (!pending.length && !approved.length) return;
+        const total = approved.reduce((n, c) => n + (Number(c.minutes) || 0), 0);
+        const parts = [h("h2", null, k.name)];
+        pending.sort((a, b) => a.date.localeCompare(b.date)).forEach((c) => {
+          parts.push(h("div", { class: "card" }, h("div", { class: "row" },
+            h("div", { class: "grow" },
+              h("div", { class: "title" }, c.title),
+              h("div", { class: "muted small" }, (c.date === S.day ? "Today" : c.date) + " · +" + c.minutes + " min")),
+            h("button", { class: "green small", onclick: () => approve(c) }, "Approve"),
+            h("button", { class: "grey small", onclick: () => reject(c) }, "✕"))));
+        });
+        if (pending.length > 1) {
+          parts.push(h("button", { class: "green small", onclick: () => pending.forEach(approve) }, "Approve all for " + k.name));
+        }
+        if (approved.length) {
+          parts.push(h("div", { class: "card" },
+            h("div", { class: "title" }, "Give " + k.name + " " + total + " min in Family Link"),
+            h("div", { class: "muted small" }, approved.map((c) => c.title).join(", ")),
+            h("p", null, h("button", { onclick: () => granted(approved) }, "Done: I added " + total + " min bonus time"))));
+        }
+        sections.push(parts);
+      });
+      fill(list, sections.length ? sections : h("div", { class: "card center" }, "Nothing waiting 🎉"));
+    };
+  }
+
+  async function approve(c) {
+    const ch = D.chores.find((x) => x.id === c.choreId);
+    const minutes = ch ? ch.minutes : c.minutes;
+    try { await updateDoc(cdoc(fid, "completions", c.id), { status: "approved", minutes: minutes }); }
+    catch (e) { toast(friendlyError(e)); }
+  }
+  async function reject(c) {
+    try { await deleteDoc(cdoc(fid, "completions", c.id)); } catch (e) { toast(friendlyError(e)); }
+  }
+  async function granted(list) {
+    try {
+      const b = writeBatch(db);
+      list.forEach((c) => b.update(cdoc(fid, "completions", c.id), { status: "granted" }));
+      await b.commit();
+    } catch (e) { toast(friendlyError(e)); }
+  }
+
+  /* --- Chores tab --- */
+  function buildChores() {
+    const title = h("input", { type: "text", placeholder: "e.g. Make your bed" });
+    const kidSel = h("select");
+    const minutes = h("input", { type: "number", value: "15", min: "1", max: "240" });
+    const dayBoxes = ALL_DAYS.map((d) => h("input", { type: "checkbox", value: String(d), checked: true }));
+    const days = h("div", { class: "days" }, ALL_DAYS.map((d) => h("label", null, dayBoxes[d], DAY_NAMES[d])));
+    const msg = h("p", { class: "error" });
+    const list = h("div");
+
+    const add = async () => {
+      fill(msg, "");
+      const t = title.value.trim();
+      const m = parseInt(minutes.value, 10);
+      const chosen = dayBoxes.filter((b) => b.checked).map((b) => Number(b.value));
+      if (!kidSel.value) { fill(msg, "Add a kid first (Kids tab)."); return; }
+      if (!t) { fill(msg, "Give the chore a name."); return; }
+      if (!(m > 0)) { fill(msg, "Minutes must be more than 0."); return; }
+      if (!chosen.length) { fill(msg, "Pick at least one day."); return; }
+      try {
+        await addDoc(col(fid, "chores"), { title: t, kidId: kidSel.value, minutes: m, days: chosen, createdAt: serverTimestamp() });
+        title.value = "";
+      } catch (e) { fill(msg, friendlyError(e)); }
+    };
+
+    fill(content,
+      h("h1", null, "Chores"),
+      h("div", { class: "card" },
+        h("label", null, "Chore"), title,
+        h("label", null, "For"), kidSel,
+        h("label", null, "Bonus minutes when done"), minutes,
+        h("label", null, "Days"), days,
+        msg,
+        h("button", { onclick: add }, "Add chore")),
+      list);
+
+    drawList = () => {
+      const prev = kidSel.value;
+      fill(kidSel, D.kids.map((k) => h("option", { value: k.id }, k.name)));
+      if (prev && D.kids.some((k) => k.id === prev)) kidSel.value = prev;
+
+      const sections = [];
+      D.kids.forEach((k) => {
+        const mine = D.chores.filter((c) => c.kidId === k.id).sort((a, b) => a.title.localeCompare(b.title));
+        if (!mine.length) return;
+        sections.push(h("h2", null, k.name));
+        mine.forEach((c) => {
+          const dayText = (c.days || ALL_DAYS).length === 7 ? "Every day" : (c.days || []).map((d) => DAY_NAMES[d]).join(" ");
+          sections.push(h("div", { class: "card" }, h("div", { class: "row" },
+            h("div", { class: "grow" },
+              h("div", { class: "title" }, c.title),
+              h("div", { class: "muted small" }, "+" + c.minutes + " min · " + dayText)),
+            h("button", { class: "red small", onclick: () => removeChore(c) }, "Delete"))));
+        });
+      });
+      fill(list, sections.length ? sections : h("p", { class: "muted" }, "No chores yet."));
+    };
+  }
+
+  async function removeChore(c) {
+    if (!confirm("Delete \"" + c.title + "\"?")) return;
+    try { await deleteDoc(cdoc(fid, "chores", c.id)); } catch (e) { toast(friendlyError(e)); }
+  }
+
+  /* --- Kids tab --- */
+  function buildKids() {
+    const name = h("input", { type: "text", placeholder: "Kid's name" });
+    const msg = h("p", { class: "error" });
+    const list = h("div");
+    const add = async () => {
+      fill(msg, "");
+      const n = name.value.trim();
+      if (!n) { fill(msg, "Type a name."); return; }
+      try { await addDoc(col(fid, "kids"), { name: n, createdAt: serverTimestamp() }); name.value = ""; }
+      catch (e) { fill(msg, friendlyError(e)); }
+    };
+    fill(content,
+      h("h1", null, "Kids"),
+      h("div", { class: "card" }, h("label", null, "Name"), name, msg, h("button", { onclick: add }, "Add kid")),
+      list);
+    drawList = () => {
+      fill(list, D.kids.length ? D.kids.map((k) => h("div", { class: "card" }, h("div", { class: "row" },
+        h("div", { class: "grow title" }, k.name),
+        h("button", { class: "red small", onclick: () => removeKid(k) }, "Delete")))) : h("p", { class: "muted" }, "No kids yet."));
+    };
+  }
+
+  async function removeKid(k) {
+    if (!confirm("Delete " + k.name + " and their chores?")) return;
+    try {
+      const b = writeBatch(db);
+      b.delete(cdoc(fid, "kids", k.id));
+      D.chores.filter((c) => c.kidId === k.id).forEach((c) => b.delete(cdoc(fid, "chores", c.id)));
+      await b.commit();
+    } catch (e) { toast(friendlyError(e)); }
+  }
+
+  /* --- Family tab --- */
+  function buildFamily() {
+    fill(content,
+      h("h1", null, "Family"),
+      h("div", { class: "card" },
+        h("p", { class: "title" }, "Family code"),
+        h("div", { class: "code" }, fmtCode(fid)),
+        h("p", { class: "muted small" }, "Kids type this once on their phone (I'm a kid → code). Keep it within the family.")),
+      h("div", { class: "card" },
+        h("p", { class: "title" }, "Giving bonus time"),
+        h("p", { class: "muted small" },
+          "Approve chores here, then add the minutes in the Family Link app: pick the child, Screen time, Bonus time. " +
+          "Then tap the \"Done\" button so the list clears.")),
+      h("button", { class: "grey", onclick: async () => { ls.del("role"); await signOut(auth); render(); } }, "Sign out"));
+  }
+
+  show(content, tabbar);
+
+  sub(col(fid, "kids"), (snap) => {
+    D.kids = snap.docs.map((d) => ({ id: d.id, name: d.data().name })).sort((a, b) => a.name.localeCompare(b.name));
+    refresh();
+  });
+  sub(col(fid, "chores"), (snap) => {
+    D.chores = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  sub(query(col(fid, "completions"), where("status", "in", ["pending", "approved"])), (snap) => {
+    D.comps = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
+    refresh();
+  });
+  build();
+}
+
+/* ---------- start ---------- */
+
+if (!configMissing) {
+  const fbApp = initializeApp(firebaseConfig);
+  auth = getAuth(fbApp);
+  db = getFirestore(fbApp);
+  onAuthStateChanged(auth, (user) => {
+    S.user = user;
+    S.authReady = true;
+    render();
+  });
+  // Refresh when the date rolls over or the app comes back to the foreground.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && S.day !== todayStr()) render();
+  });
+  setInterval(() => { if (S.authReady && S.day !== todayStr()) render(); }, 60000);
+} else {
+  render();
+}
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => { navigator.serviceWorker.register("sw.js").catch(() => {}); });
+}

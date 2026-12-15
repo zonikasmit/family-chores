@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Only the parent who created the family can change its lists.
+    function isParent(fid) {
+      return signedIn()
+        && get(/databases/$(database)/documents/families/$(fid)).data.parentUid == request.auth.uid;
+    }
+
+    // Lets a parent find their own family code on a new phone.
+    match /parents/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /families/{fid} {
+      // "get" only: nobody can list all families. You need the code to get in.
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.parentUid == request.auth.uid;
+      allow update, delete: if isParent(fid);
+
+      match /kids/{id} {
+        allow read: if signedIn();
+        allow write: if isParent(fid);
+      }
+
+      match /chores/{id} {
+        allow read: if signedIn();
+        allow write: if isParent(fid);
+      }
+
+      match /completions/{id} {
+        allow read: if signedIn();
+
+        // A kid can only create a "pending" entry, with the minutes the chore is really worth.
+        allow create: if signedIn()
+          && request.resource.data.status == 'pending'
+          && exists(/databases/$(database)/documents/families/$(fid)/chores/$(request.resource.data.choreId))
+          && get(/databases/$(database)/documents/families/$(fid)/chores/$(request.resource.data.choreId)).data.minutes
+             == request.resource.data.minutes;
+
+        // Only a parent can approve or mark as granted.
+        allow update: if isParent(fid);
+
+        // A kid can undo a pending entry; a parent can delete anything.
+        allow delete: if isParent(fid) || resource.data.status == 'pending';
+      }
+    }
+  }
+}
